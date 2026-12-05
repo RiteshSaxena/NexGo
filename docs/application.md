@@ -1,0 +1,174 @@
+# The application
+
+`nexgo.Create` turns a root module into a running application.
+
+```go
+func main() {
+	app, err := nexgo.Create(AppModule,
+		nexgo.WithLogger(slog.New(slog.NewJSONHandler(os.Stdout, nil))),
+		nexgo.WithShutdownTimeout(30*time.Second),
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	app.SetGlobalPrefix("/api/v1")
+	app.Use(nexgo.RequestID(), nexgo.RequestLogger())
+	app.UseGlobalFilters(DomainErrors)
+
+	if err := app.Listen(":3000"); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+## Startup phases
+
+1. **`Create`** builds the dependency graph, constructs every provider and controller, and runs `OnModuleInit` hooks. Dependency errors are returned here.
+2. **Global setup.** Call `SetGlobalPrefix`, `Use` and the `UseGlobal...` methods.
+3. **`Init`** calls each controller's `Routes`, compiles every route, and runs `OnApplicationBootstrap` hooks. Route conflicts, unsupported handler types and invalid validation tags are reported here.
+4. **Serving.**
+
+`Listen`, `Serve` and the first `ServeHTTP` call run `Init` automatically.
+Call `app.Init()` yourself to catch configuration errors before serving.
+`Init` runs once, so global setup must happen before it. Settings added
+afterwards are ignored.
+
+## Options
+
+| Option | Default | |
+|---|---|---|
+| `nexgo.WithLogger(*slog.Logger)` | `slog.Default()` | Framework logs. Also the injectable `*slog.Logger`. |
+| `nexgo.WithJSONCodec(codec)` | `encoding/json/v2` | JSON encoder and decoder for bodies and responses. |
+| `nexgo.WithMaxBodySize(n)` | 4 MiB | Maximum JSON body size. `0` or less disables the limit. |
+| `nexgo.WithoutValidation()` | validation on | Disables `validate` tags. |
+| `nexgo.WithShutdownTimeout(d)` | 10s | How long graceful shutdown may take. |
+| `nexgo.WithServer(func(*http.Server))` | | Adjust the server `Listen` creates (timeouts, limits). |
+| `nexgo.WithQuietRoutes()` | routes logged | Skips the "Mapped route" log lines. |
+| `nexgo.Override[T](value)` | | Replaces a provider (see [Testing](testing.md)). |
+
+### Custom JSON codec
+
+```go
+type JSONCodec interface {
+	Encode(w io.Writer, v any) error
+	Decode(r io.Reader, v any) error
+}
+```
+
+```go
+type sonicCodec struct{}
+
+func (sonicCodec) Encode(w io.Writer, v any) error { return sonic.ConfigDefault.NewEncoder(w).Encode(v) }
+func (sonicCodec) Decode(r io.Reader, v any) error { return sonic.ConfigDefault.NewDecoder(r).Decode(v) }
+
+app, _ := nexgo.Create(AppModule, nexgo.WithJSONCodec(sonicCodec{}))
+```
+
+## Global setup
+
+| Method | |
+|---|---|
+| `SetGlobalPrefix(prefix)` | Prefixes every route, such as `/api/v1`. |
+| `Use(middleware...)` | Global middleware. Runs for every request, including 404s. |
+| `UseGlobalGuards(...)` | Guards for every route. |
+| `UseGlobalInterceptors(...)` | Interceptors for every route. |
+| `UseGlobalPipes(...)` | Pipes for every typed route. |
+| `UseGlobalFilters(...)` | Exception filters for every route, and for 404s, 405s and panics. |
+
+Global guards, interceptors, pipes and filters can be constructors. Their
+dependencies are resolved from the root module. See
+[Request pipeline](pipeline.md).
+
+## Serving
+
+### `Listen` and `Serve`
+
+```go
+app.Listen(":3000")        // listen on an address
+app.Serve(listener)        // or use a listener you created
+```
+
+Both block until the process receives `SIGINT` or `SIGTERM`, or the server
+fails. On a signal they shut down gracefully and return `nil` (or the
+shutdown hooks' errors).
+
+The server has `ReadHeaderTimeout` of 10s and `IdleTimeout` of 120s. Change
+these, or set any other `http.Server` field, with `WithServer`:
+
+```go
+nexgo.WithServer(func(s *http.Server) {
+	s.ReadTimeout = 15 * time.Second
+	s.WriteTimeout = 30 * time.Second
+	s.MaxHeaderBytes = 1 << 20
+})
+```
+
+### Bring your own server
+
+`*nexgo.App` is an `http.Handler`, so it works with any server, router or
+serverless adapter. This is also how to serve TLS with HTTP/2:
+
+```go
+if err := app.Init(); err != nil {
+	log.Fatal(err)
+}
+srv := &http.Server{Addr: ":443", Handler: app}
+go func() {
+	if err := srv.ListenAndServeTLS("cert.pem", "key.pem"); err != http.ErrServerClosed {
+		log.Fatal(err)
+	}
+}()
+
+stop := make(chan os.Signal, 1)
+signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+<-stop
+
+ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+defer cancel()
+srv.Shutdown(ctx)
+app.Close(ctx) // runs the shutdown hooks
+```
+
+Mount NexGo next to other handlers:
+
+```go
+mux := http.NewServeMux()
+mux.Handle("/legacy/", legacyHandler)
+mux.Handle("/", app)
+```
+
+## Lifecycle and shutdown
+
+On shutdown, whether from `Listen` receiving a signal or from
+`app.Close(ctx)`, NexGo runs, in order:
+
+1. `OnModuleDestroy` on every provider and controller, in reverse creation order.
+2. `BeforeApplicationShutdown`, in reverse creation order.
+3. Stops the HTTP server, waiting for in-flight requests until the shutdown timeout.
+4. `OnApplicationShutdown`, in reverse creation order.
+
+Shutdown runs at most once. Errors from every step are joined and returned.
+The hooks are described in
+[Modules and providers](modules.md#lifecycle-hooks).
+
+## Logging
+
+NexGo logs through `log/slog`:
+
+- one "Mapped route" line per route at startup (turn off with `WithQuietRoutes`),
+- a startup line with the listening address,
+- unhandled errors, 5xx errors and recovered panics,
+- one line per request if you add `nexgo.RequestLogger()`.
+
+Inject `*slog.Logger` into your own providers to use the same logger.
+
+## Introspection
+
+```go
+for _, r := range app.Routes() { // after Init
+	fmt.Println(r.Method, r.Path, r.Controller)
+}
+
+users := nexgo.MustGet[*users.UsersService](app)
+```

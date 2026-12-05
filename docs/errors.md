@@ -1,0 +1,173 @@
+# Error handling
+
+Return errors from handlers, guards, interceptors, pipes and middleware. Don't
+write error responses by hand. Exception filters turn every error into a
+consistent response.
+
+## `HTTPError`
+
+`*nexgo.HTTPError` is an error with an HTTP status:
+
+```go
+func (s *UsersService) FindOne(ctx context.Context, id int) (User, error) {
+	u, ok, err := s.repo.Get(ctx, id)
+	if err != nil {
+		return User{}, err // unexpected: becomes a 500, details are logged
+	}
+	if !ok {
+		return User{}, nexgo.NotFound("user not found")
+	}
+	return u, nil
+}
+```
+
+```json
+{"statusCode":404,"message":"user not found","error":"Not Found"}
+```
+
+| Helper | Status |
+|---|---|
+| `nexgo.BadRequest(msg)` | 400 |
+| `nexgo.Unauthorized(msg)` | 401 |
+| `nexgo.Forbidden(msg)` | 403 |
+| `nexgo.NotFound(msg)` | 404 |
+| `nexgo.Conflict(msg)` | 409 |
+| `nexgo.UnprocessableEntity(msg)` | 422 |
+| `nexgo.TooManyRequests(msg)` | 429 |
+| `nexgo.InternalServerError(msg)` | 500 |
+| `nexgo.NewHTTPError(status, message)` | any |
+
+- An empty message defaults to the standard status text.
+- `message` can be any JSON-encodable value. Validation errors use a `[]string`.
+- `err.WithCause(cause)` attaches an underlying error. It shows up in logs and through `errors.Unwrap`, but is never sent to the client:
+
+```go
+return nexgo.BadRequest("invalid date range").WithCause(err)
+```
+
+`HTTPError` is found with `errors.As`, so wrapping it with
+`fmt.Errorf("...: %w", httpErr)` keeps its status.
+
+## The default response
+
+After all filters have had their turn, the default filter writes the error:
+
+| Error | Response | Logged |
+|---|---|---|
+| `*nexgo.HTTPError` with status < 500 | its status and message | no |
+| `*nexgo.HTTPError` with status ≥ 500 | its status and message | yes |
+| any other error | `500 {"message":"Internal server error"}` | yes, with the full error |
+
+The body always has this shape:
+
+```json
+{"statusCode": 500, "message": "Internal server error", "error": "Internal Server Error"}
+```
+
+Internal error details are never sent to clients. If the response has
+already been started, for example a stream that fails halfway, nothing more
+is written. The error is still logged as above.
+
+## Errors NexGo produces
+
+| Situation | Status | `message` |
+|---|---|---|
+| No route matches | 404 | `Cannot GET /path` |
+| Path exists, method doesn't | 405 | `Method Not Allowed` (plus an `Allow` header) |
+| Guard returned `false` | 403 | `Forbidden resource` |
+| Path/query/header value can't be converted | 400 | `id must be a valid int` |
+| Validation failed | 400 | list of messages |
+| Malformed JSON body | 400 | `invalid JSON body` |
+| Body has the wrong `Content-Type` | 415 | `Content-Type must be application/json` |
+| Body larger than the limit | 413 | `Request Entity Too Large` |
+| Panic | 500 | `Internal server error` |
+
+## Exception filters
+
+A filter intercepts errors before the default response:
+
+```go
+type ExceptionFilter interface {
+	Catch(c *nexgo.Ctx, err error) error
+}
+```
+
+- Write a response and return `nil` to mark the error handled.
+- Return an error (the same one or a different one) to pass it to the next filter.
+
+Filters run from the most specific to the most general: route filters, then
+group filters, then controller filters, then global filters, and finally the
+default filter. Like guards, filters can be instances, plain
+`func(*nexgo.Ctx, error) error` functions, or constructors with injected
+dependencies.
+
+### Translate domain errors
+
+Keep services free of HTTP concerns and map their errors in one place:
+
+```go
+var ErrNotFound = errors.New("not found")
+
+var DomainErrors = nexgo.FilterFunc(func(c *nexgo.Ctx, err error) error {
+	switch {
+	case errors.Is(err, ErrNotFound), errors.Is(err, sql.ErrNoRows):
+		return nexgo.NotFound("resource not found")
+	case errors.Is(err, context.DeadlineExceeded):
+		return nexgo.NewHTTPError(http.StatusGatewayTimeout, "")
+	}
+	return err
+})
+
+app.UseGlobalFilters(DomainErrors)
+```
+
+This filter returns a new `HTTPError` rather than writing a response, so the
+default filter formats it.
+
+### Use your own error format
+
+```go
+type ProblemDetails struct{}
+
+func (ProblemDetails) Catch(c *nexgo.Ctx, err error) error {
+	status, detail := http.StatusInternalServerError, "unexpected error"
+	var he *nexgo.HTTPError
+	if errors.As(err, &he) {
+		status, detail = he.Status, fmt.Sprint(he.Message)
+	} else {
+		slog.Error("unhandled error", "err", err, "path", c.Path())
+	}
+	body, _ := json.Marshal(map[string]any{
+		"type":   "about:blank",
+		"title":  http.StatusText(status),
+		"status": status,
+		"detail": detail,
+	})
+	return c.Blob(status, "application/problem+json", body)
+}
+```
+
+`c.JSON` always sends `application/json`. For another content type, encode
+the body yourself and send it with `c.Blob`, as above.
+
+### Report errors
+
+```go
+func NewErrorReporter(r *reporting.Client) *ErrorReporter { return &ErrorReporter{r} }
+
+func (f *ErrorReporter) Catch(c *nexgo.Ctx, err error) error {
+	var he *nexgo.HTTPError
+	if !errors.As(err, &he) || he.Status >= 500 {
+		f.r.Capture(c.Context(), err)
+	}
+	return err // keep the normal response
+}
+```
+
+## Panics
+
+A panic anywhere in the pipeline is recovered. NexGo logs it with a stack
+trace and sends the error through the **global** filters and then the
+default filter, which responds with a `500`. Route and controller filters
+are skipped for panics. `http.ErrAbortHandler` is re-raised so `net/http` can
+abort the connection as intended.

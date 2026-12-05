@@ -1,0 +1,120 @@
+package nexgo
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+// Benchmarks compare NexGo's full pipeline against a bare net/http ServeMux
+// doing the same work. Run: go test -bench . -benchmem
+
+type nopWriter struct{ h http.Header }
+
+func (w *nopWriter) Header() http.Header         { return w.h }
+func (w *nopWriter) Write(b []byte) (int, error) { return len(b), nil }
+func (w *nopWriter) WriteHeader(int)             {}
+func (w *nopWriter) reset()                      { clear(w.h) }
+
+type benchUser struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+
+type benchCreate struct {
+	Name  string `json:"name" validate:"required,min=2"`
+	Email string `json:"email" validate:"required,email"`
+}
+
+func benchApp(b *testing.B) *App {
+	ctrl := ctrlFunc(func(r *Router) {
+		r.Prefix("/api")
+		r.Get("/ping", func(c *Ctx) error { return c.Text(200, "pong") })
+		r.Get("/users/:id", Handle(func(c *Ctx, in struct {
+			ID int `param:"id" validate:"min=1"`
+		}) (benchUser, error) {
+			return benchUser{ID: in.ID, Name: "ada"}, nil
+		}))
+		r.Post("/users", Handle(func(c *Ctx, in benchCreate) (benchUser, error) {
+			return benchUser{ID: 1, Name: in.Name}, nil
+		}))
+		// Some extra routes so the tree isn't trivially small.
+		for _, p := range []string{"/orgs/:org/repos", "/orgs/:org/members/:user", "/teams", "/teams/:id", "/search", "/static/*path"} {
+			r.Get(p, func(c *Ctx) error { return nil })
+		}
+	})
+	app := mustApp(b, Module(ModuleOptions{Controllers: []any{func() ctrlFunc { return ctrl }}}))
+	if err := app.Init(); err != nil {
+		b.Fatal(err)
+	}
+	return app
+}
+
+func run(b *testing.B, h http.Handler, req *http.Request, body string) {
+	w := &nopWriter{h: http.Header{}}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if body != "" {
+			req.Body = &stringBody{Reader: strings.NewReader(body)}
+		}
+		w.reset()
+		h.ServeHTTP(w, req)
+	}
+}
+
+type stringBody struct{ *strings.Reader }
+
+func (stringBody) Close() error { return nil }
+
+func BenchmarkNexgo_Static(b *testing.B) {
+	run(b, benchApp(b), httptest.NewRequest("GET", "/api/ping", nil), "")
+}
+
+func BenchmarkStdMux_Static(b *testing.B) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/ping", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(200)
+		w.Write([]byte("pong"))
+	})
+	run(b, mux, httptest.NewRequest("GET", "/api/ping", nil), "")
+}
+
+func BenchmarkNexgo_ParamJSON(b *testing.B) {
+	run(b, benchApp(b), httptest.NewRequest("GET", "/api/users/42", nil), "")
+}
+
+func BenchmarkStdMux_ParamJSON(b *testing.B) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/users/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		_ = id
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		stdJSON{}.Encode(w, benchUser{ID: 42, Name: "ada"})
+	})
+	run(b, mux, httptest.NewRequest("GET", "/api/users/42", nil), "")
+}
+
+const createBody = `{"name":"Grace Hopper","email":"grace@example.com"}`
+
+func BenchmarkNexgo_BodyValidateJSON(b *testing.B) {
+	req := httptest.NewRequest("POST", "/api/users", strings.NewReader(createBody))
+	req.Header.Set("Content-Type", "application/json")
+	run(b, benchApp(b), req, createBody)
+}
+
+func BenchmarkRouter_Find(b *testing.B) {
+	app := benchApp(b)
+	var ps params
+	b.ReportAllocs()
+	for b.Loop() {
+		ps.n = 0
+		if app.router.find("GET", "/api/orgs/golang/members/rsc", &ps) == nil {
+			b.Fatal("no match")
+		}
+	}
+}
+
+func (w *nopWriter) WriteString(s string) (int, error) { return len(s), nil }
