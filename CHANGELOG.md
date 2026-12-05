@@ -23,6 +23,14 @@
   return an error naming the field.
 - `Serve` and `Listen` after `Close` return `http.ErrServerClosed` instead
   of serving an app whose shutdown hooks have already run.
+- More misconfigurations fail at startup instead of being ignored: a
+  `param`, `query`, `header`, `validate` or `env` tag on an unexported
+  field; a config section held by pointer (`DB *DBConfig`) or in an
+  unexported field; and two imports (or two global modules) exporting
+  different providers for the same type, which used to resolve silently by
+  import order.
+- `Close(ctx)` returns when `ctx` is done even if a lifecycle hook is still
+  running, with an error wrapping `ctx.Err()`.
 
 ### Added
 
@@ -57,6 +65,10 @@
 - Encoded slashes (`%2F`) stay inside a path segment, and param values are
   unescaped.
 - Fuzz tests for the router, the binder and query parsing, and a CI workflow.
+- Validation rules on pointer fields (`Limit *int` with
+  `validate:"omitempty,min=1"`, `Email *string` with `validate:"email"`)
+  apply to the pointed-to value; `nil` passes. They used to be a startup
+  error.
 
 ### Changed
 
@@ -123,6 +135,12 @@
   JSON.
 - Middleware outside `FromHTTP` saw status `0` after a hijack; it now sees
   `101`, as without `FromHTTP`.
+- A shutdown hook that ignored its context hung `Listen`/`Serve` forever,
+  and further signals were swallowed. Shutdown is now bounded by
+  `WithShutdownTimeout`, and a second Ctrl-C ends the process.
+- `Content-Type` was matched case-sensitively, so `Application/JSON` got a
+  `415`.
+
 ### Performance
 
 - Map-indexed lookup for routing levels with many static siblings.

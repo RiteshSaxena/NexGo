@@ -266,25 +266,41 @@ func exportToken(raw any) (reflect.Type, error) {
 }
 
 // lookup finds a provider visible from module m: its own providers, then its
-// imports' exports, then global modules.
-func (c *container) lookup(m *moduleInst, t reflect.Type) *providerInst {
+// imports' exports, then global modules. Two imports (or two global modules)
+// exporting different providers for t is an error rather than a silent pick
+// by order; the same provider reached through two paths is fine.
+func (c *container) lookup(m *moduleInst, t reflect.Type) (*providerInst, error) {
 	if p, ok := m.providers[t]; ok {
-		return p
+		return p, nil
 	}
-	for _, im := range m.imports {
-		if p, ok := im.exports[t]; ok {
-			return p
+	if p, err := pickExport(m, t, m.imports, "imports"); p != nil || err != nil {
+		return p, err
+	}
+	globals := make([]*moduleInst, 0, len(c.globals))
+	for _, g := range c.globals {
+		if g != m {
+			globals = append(globals, g)
 		}
 	}
-	for _, g := range c.globals {
-		if g == m {
+	return pickExport(m, t, globals, "sees as global modules")
+}
+
+func pickExport(m *moduleInst, t reflect.Type, from []*moduleInst, how string) (*providerInst, error) {
+	var found *providerInst
+	var foundIn *moduleInst
+	for _, im := range from {
+		p, ok := im.exports[t]
+		if !ok {
 			continue
 		}
-		if p, ok := g.exports[t]; ok {
-			return p
+		if found == nil {
+			found, foundIn = p, im
+		} else if p != found {
+			return nil, fmt.Errorf("nexgo: %s is exported by both %s and %s, which %s %s, so it is ambiguous which one to inject; "+
+				"import only one of them, or register one under a different token", t, foundIn.name, im.name, m.name, how)
 		}
 	}
-	return nil
+	return found, nil
 }
 
 // checkOverrides rejects overrides that match no registered provider: a typo
@@ -356,7 +372,11 @@ func (c *container) call(m *moduleInst, fn reflect.Value, what string) (reflect.
 	args := make([]reflect.Value, ft.NumIn())
 	for i := range args {
 		at := ft.In(i)
-		if dep := c.lookup(m, at); dep != nil {
+		dep, err := c.lookup(m, at)
+		if err != nil {
+			return reflect.Value{}, err
+		}
+		if dep != nil {
 			if err := c.resolve(dep); err != nil {
 				return reflect.Value{}, err
 			}

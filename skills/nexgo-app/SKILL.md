@@ -166,6 +166,8 @@ func NewApp(opts ...nexgo.Option) (*nexgo.App, error) {
 | `validate:"..."` | `required`, `omitempty`, `min=`, `max=`, `len=`, `email`, `url`, `uuid`, `oneof=a b` |
 
 - **Field types:** string, bool, ints, uints, floats, `time.Duration`, any `encoding.TextUnmarshaler` (`time.Time`, UUIDs), pointers to these (optional, so `nil` when absent), and slices of these for `query`.
+- **Pointer fields** take value rules on what they point to; `nil` passes (`validate:"omitempty,min=1"` on `*int`), and `required` rejects `nil`. Use them for optional inputs and PATCH bodies.
+- **Unknown JSON keys** are ignored. Reject them with a custom codec (`WithJSONCodec`) using `json.RejectUnknownMembers(true)`.
 - **Validation errors** are collected and returned together as a 400 with a `message` list.
 - **Nested structs**, `*struct`, `[]struct` and `[]*struct` are validated recursively.
 - **Custom checks:** give the DTO a `Validate() error` method, or use a pipe.
@@ -179,6 +181,7 @@ func NewApp(opts ...nexgo.Option) (*nexgo.App, error) {
 - **Global guards also protect `/openapi.json` and `/docs`.** Make your auth guard skip them (check `c.RoutePath()`) if the docs should stay public.
 - **Per-request data** (the current user) goes in `c.Set("user", u)`, read with `nexgo.Local[*User](c, "user")`.
 - **Global enhancers and global middleware** get dependencies from the **root** module. Controller- and route-level ones get them from the controller's module.
+- **Two imports exporting different providers for the same type** make `Create` fail. Import only one, or bind one under another token.
 - **Provider visibility:** a module sees its own providers, its imports' exports, and global modules' exports. A "can't resolve dependencies" error names the constructor, the missing argument and its index, and the module. Fix it by registering the provider, exporting it, or importing its module.
 - **Interface tokens:** `nexgo.Provide[Iface](ctor)` registers under the interface. Consumers must take the interface type, not the concrete type.
 - **`nexgo.Override[T]`** must use the exact registered token (`UserRepository` vs `*MemoryRepo`, `*Config` vs `Config`). An unknown token makes `Create` fail.

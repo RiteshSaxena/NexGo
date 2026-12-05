@@ -80,6 +80,9 @@ func (sv *structValidator) walk(t reflect.Type, base uintptr, seen map[reflect.T
 			continue
 		}
 		if !f.IsExported() {
+			if tag := f.Tag.Get("validate"); tag != "" && tag != "-" {
+				return unexportedTag(t, f, "validate")
+			}
 			continue
 		}
 		fr := fieldRules{name: fieldName(f), offset: base + f.Offset, isZero: zeroCheck(f.Type)}
@@ -321,6 +324,20 @@ func lenReader(t reflect.Type) func(unsafe.Pointer) int {
 
 func buildRule(name string, t reflect.Type, spec string) (rule, error) {
 	key, arg, _ := strings.Cut(spec, "=")
+	if t.Kind() == reflect.Pointer && key != "required" {
+		// Optional value: the rule applies to what the pointer points to, and
+		// nil passes (use required to reject nil).
+		inner, err := buildRule(name, t.Elem(), spec)
+		if err != nil {
+			return rule{}, err
+		}
+		check := inner.check
+		inner.check = func(p unsafe.Pointer) bool {
+			ptr := *(*unsafe.Pointer)(p)
+			return ptr == nil || check(ptr)
+		}
+		return inner, nil
+	}
 	isStr := t.Kind() == reflect.String
 	switch key {
 	case "required":

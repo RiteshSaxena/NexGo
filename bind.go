@@ -88,6 +88,9 @@ func (b *binder) walk(t reflect.Type, base uintptr) error {
 			}
 		}
 		if !f.IsExported() {
+			if ok {
+				return unexportedTag(t, f, [...]string{srcParam: "param", srcQuery: "query", srcHeader: "header"}[src])
+			}
 			continue
 		}
 		if !ok {
@@ -208,6 +211,12 @@ func paramNames(t reflect.Type) [][2]string {
 		}
 	}
 	return out
+}
+
+// unexportedTag reports a tag NexGo can't act on: it never writes unexported
+// fields, so the tag would be silently ignored.
+func unexportedTag(t reflect.Type, f reflect.StructField, tag string) error {
+	return fmt.Errorf("nexgo: field %s.%s is unexported, so its %s tag has no effect; export the field or remove the tag", t, f.Name, tag)
 }
 
 // inlinedStruct reports an embedded struct whose fields are promoted into the
@@ -431,5 +440,7 @@ func isJSON(ct string) bool {
 		ct = ct[:i]
 	}
 	ct = strings.TrimSpace(ct)
-	return ct == "application/json" || strings.HasSuffix(ct, "+json")
+	// Media types are case-insensitive (RFC 9110 8.3.1).
+	return strings.EqualFold(ct, "application/json") ||
+		(len(ct) > 5 && strings.EqualFold(ct[len(ct)-5:], "+json"))
 }

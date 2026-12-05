@@ -941,3 +941,216 @@ func TestDefaultBreakingItsOwnRuleFailsAtInit(t *testing.T) {
 		t.Fatalf("omitempty input: %v", err)
 	}
 }
+
+// --- Shutdown is bounded by its timeout even if a hook ignores its context,
+// and after the first signal a second one gets the default behaviour.
+
+type stuckHook struct{ release chan struct{} }
+
+func (h *stuckHook) OnApplicationShutdown(context.Context, string) error {
+	<-h.release // ignores its context
+	return nil
+}
+
+func TestShutdownIsBoundedAndSecondSignalKills(t *testing.T) {
+	hook := &stuckHook{release: make(chan struct{})}
+	defer close(hook.release)
+	mod := Module(ModuleOptions{Providers: []any{Value(hook)}})
+
+	// Close returns once its context is done.
+	app := mustApp(t, mod)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := app.Close(ctx)
+	if err == nil || !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > time.Second {
+		t.Fatalf("Close with a stuck hook: %v after %v", err, time.Since(start))
+	}
+
+	// Serve: the first signal starts shutdown and unregisters the handler; Serve
+	// returns after the shutdown timeout.
+	sigs := make(chan chan<- os.Signal, 1)
+	stopped := make(chan struct{})
+	oldNotify, oldStop := notifySignals, stopSignals
+	notifySignals = func(c chan<- os.Signal) { sigs <- c }
+	stopSignals = func(chan<- os.Signal) {
+		select {
+		case <-stopped:
+		default:
+			close(stopped)
+		}
+	}
+	defer func() { notifySignals, stopSignals = oldNotify, oldStop }()
+
+	app = mustApp(t, mod, WithShutdownTimeout(300*time.Millisecond))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- app.Serve(ln) }()
+	(<-sigs) <- os.Interrupt
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("signal handler still registered after the first signal")
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Serve returned %v, want a deadline error", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve still blocked by a stuck shutdown hook")
+	}
+}
+
+// --- Value rules apply to the pointed-to value of pointer fields.
+
+func TestPointerFieldsTakeValueRules(t *testing.T) {
+	ctrl := ctrlFunc(func(r *Router) {
+		r.Get("/items", Handle(func(c *Ctx, in struct {
+			Limit *int `query:"limit" validate:"omitempty,min=1,max=50"`
+		}) (string, error) {
+			if in.Limit == nil {
+				return "none", nil
+			}
+			return strconv.Itoa(*in.Limit), nil
+		}))
+		r.Patch("/users", Handle(func(c *Ctx, in struct {
+			Email *string `json:"email" validate:"omitempty,email"`
+			Name  *string `json:"name" validate:"min=2"`
+		}) (string, error) {
+			return "ok", nil
+		}))
+	})
+	app := mustApp(t, Module(ModuleOptions{Controllers: []any{func() ctrlFunc { return ctrl }}}))
+	for _, tc := range []struct {
+		method, path, body string
+		code               int
+		want               string
+	}{
+		{"GET", "/items", "", 200, "none"},
+		{"GET", "/items?limit=10", "", 200, "10"},
+		{"GET", "/items?limit=0", "", 400, "limit must not be less than 1"},
+		{"GET", "/items?limit=99", "", 400, "limit must not be greater than 50"},
+		{"PATCH", "/users", `{}`, 200, "ok"},
+		{"PATCH", "/users", `{"email":"a@b.co","name":"Al"}`, 200, "ok"},
+		{"PATCH", "/users", `{"email":"nope"}`, 400, "email must be an email"},
+		{"PATCH", "/users", `{"name":"A"}`, 400, "name must be longer than or equal to 2"},
+	} {
+		code, body := call(t, app, tc.method, tc.path, tc.body)
+		if code != tc.code || !strings.Contains(body, tc.want) {
+			t.Errorf("%s %s %s: %d %s, want %d containing %q", tc.method, tc.path, tc.body, code, body, tc.code, tc.want)
+		}
+	}
+}
+
+// --- Tags on unexported fields, and *struct config sections, are startup
+// errors instead of being ignored.
+
+func TestIgnoredTagsAreStartupErrors(t *testing.T) {
+	initErr := func(h any) error {
+		ctrl := ctrlFunc(func(r *Router) { r.Get("/x", h) })
+		return mustApp(t, Module(ModuleOptions{Controllers: []any{func() ctrlFunc { return ctrl }}})).Init()
+	}
+	for name, h := range map[string]any{
+		"query": Handle(func(c *Ctx, in struct {
+			page int `query:"page"`
+		}) (string, error) {
+			return strconv.Itoa(in.page), nil
+		}),
+		"validate": Handle(func(c *Ctx, in struct {
+			Name string `json:"name"`
+			note string `validate:"required"`
+		}) (string, error) {
+			return in.note, nil
+		}),
+	} {
+		if err := initErr(h); err == nil || !strings.Contains(err.Error(), "unexported") {
+			t.Errorf("%s tag on an unexported field: %v", name, err)
+		}
+	}
+
+	none := ConfigLookup(func(string) (string, bool) { return "", false })
+	if _, err := LoadConfig[struct {
+		port int `env:"PORT" validate:"required"`
+	}](none); err == nil || !strings.Contains(err.Error(), "unexported") {
+		t.Errorf("env tag on an unexported field: %v", err)
+	}
+	type dbConfig struct {
+		Host string `env:"HOST" validate:"required"`
+	}
+	if _, err := LoadConfig[struct {
+		DB *dbConfig `envPrefix:"DB_"`
+	}](none); err == nil || !strings.Contains(err.Error(), "DB") {
+		t.Errorf("*struct config section: %v", err)
+	}
+	if _, err := LoadConfig[struct {
+		db dbConfig `envPrefix:"DB_"`
+	}](none); err == nil || !strings.Contains(err.Error(), "unexported") {
+		t.Errorf("unexported config section: %v", err)
+	}
+	// A *struct without env tags is left alone, as other untagged fields are.
+	if _, err := LoadConfig[struct {
+		Logger *http.Client
+	}](none); err != nil {
+		t.Errorf("untagged *struct: %v", err)
+	}
+}
+
+// --- Media types are matched case-insensitively.
+
+func TestJSONContentTypeIsCaseInsensitive(t *testing.T) {
+	ctrl := ctrlFunc(func(r *Router) {
+		r.Post("/x", Handle(func(c *Ctx, in struct {
+			Name string `json:"name"`
+		}) (string, error) {
+			return in.Name, nil
+		}))
+	})
+	app := mustApp(t, Module(ModuleOptions{Controllers: []any{func() ctrlFunc { return ctrl }}}))
+	for _, ct := range []string{"Application/JSON", "APPLICATION/JSON;charset=UTF-8", "application/vnd.api+JSON"} {
+		req := httptest.NewRequest("POST", "/x", strings.NewReader(`{"name":"ok"}`))
+		req.Header.Set("Content-Type", ct)
+		if rec := serveReq(app, req); rec.Code != 201 || rec.Body.String() != "ok" {
+			t.Errorf("%s: %d %s", ct, rec.Code, rec.Body)
+		}
+	}
+}
+
+// --- Two imports exporting different providers for the same token is an
+// error, not a silent pick by import order. The same provider re-exported
+// through two paths is fine.
+
+type Salute interface{ Hail() string }
+type saluteA struct{}
+type saluteB struct{}
+
+func (saluteA) Hail() string { return "a" }
+func (saluteB) Hail() string { return "b" }
+
+type needsSalute struct{ g Salute }
+
+func TestAmbiguousImportsAreAnError(t *testing.T) {
+	a := Module(ModuleOptions{Name: "A", Providers: []any{Provide[Salute](saluteA{})}, Exports: []any{Token[Salute]()}})
+	b := Module(ModuleOptions{Name: "B", Providers: []any{Provide[Salute](saluteB{})}, Exports: []any{Token[Salute]()}})
+	root := Module(ModuleOptions{
+		Name:      "Root",
+		Imports:   []*ModuleDef{a, b},
+		Providers: []any{func(g Salute) *needsSalute { return &needsSalute{g} }},
+	})
+	_, err := Create(root, quiet...)
+	if err == nil || !strings.Contains(err.Error(), "A") || !strings.Contains(err.Error(), "B") {
+		t.Fatalf("got %v", err)
+	}
+
+	reexport := Module(ModuleOptions{Name: "Re", Imports: []*ModuleDef{a}, Exports: []any{a}})
+	root = Module(ModuleOptions{
+		Imports:   []*ModuleDef{a, reexport},
+		Providers: []any{func(g Salute) *needsSalute { return &needsSalute{g} }},
+	})
+	if _, err := Create(root, quiet...); err != nil {
+		t.Fatalf("same provider through two imports: %v", err)
+	}
+}

@@ -105,6 +105,13 @@ Providers are private to their module until exported. A module can inject:
 2. providers exported by modules it imports,
 3. providers exported by global modules.
 
+The first match in that order wins, so a module's own provider shadows an
+import's. If two imports (or two global modules) export *different*
+providers for the same type, `Create` fails naming both modules, rather
+than picking one by import order. Import only one, or register one under a
+different token. The same provider reached through two paths (such as a
+re-export) is fine.
+
 ```go
 var DatabaseModule = nexgo.Module(nexgo.ModuleOptions{
 	Name:      "DatabaseModule",

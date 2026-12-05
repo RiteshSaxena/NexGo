@@ -658,7 +658,11 @@ func resolveOne[T any](a *App, m *moduleInst, item any, kind string) (T, error) 
 		return zero, err
 	}
 	outT := rv.Type().Out(0)
-	if p := a.c.lookup(m, outT); p != nil && p.state == 2 {
+	p, err := a.c.lookup(m, outT)
+	if err != nil {
+		return zero, err
+	}
+	if p != nil && p.state == 2 {
 		if v, ok := asEnhancer[T](p.value.Interface()); ok {
 			return v, nil
 		}
@@ -796,6 +800,12 @@ func (a *App) defaultFilter(c *Ctx, err error) {
 	}
 }
 
+// Signal registration, replaceable in tests.
+var (
+	notifySignals = func(c chan<- os.Signal) { signal.Notify(c, os.Interrupt, syscall.SIGTERM) }
+	stopSignals   = func(c chan<- os.Signal) { signal.Stop(c) }
+)
+
 // Listen starts the HTTP server and blocks until SIGINT/SIGTERM or a server
 // error, then shuts down gracefully running the shutdown lifecycle hooks.
 func (a *App) Listen(addr string) error {
@@ -840,8 +850,8 @@ func (a *App) Serve(ln net.Listener) error {
 	a.logger.Info("NexGo application successfully started", "addr", ln.Addr().String())
 
 	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(sigCh)
+	notifySignals(sigCh)
+	defer stopSignals(sigCh)
 
 	select {
 	case err := <-errCh:
@@ -856,7 +866,10 @@ func (a *App) Serve(ln net.Listener) error {
 		// The server failed: still run the shutdown hooks.
 		return errors.Join(err, a.shutdown(ctx, ""))
 	case sig := <-sigCh:
-		a.logger.Info("shutdown signal received", "signal", sig.String())
+		// Unregister now, so a second Ctrl-C gets the default behaviour and
+		// ends the process even if a shutdown hook hangs.
+		stopSignals(sigCh)
+		a.logger.Info("shutdown signal received; send it again to exit immediately", "signal", sig.String())
 		ctx, cancel := context.WithTimeout(context.Background(), a.shutdownTimeout)
 		defer cancel()
 		return a.shutdown(ctx, sig.String())
@@ -866,7 +879,9 @@ func (a *App) Serve(ln net.Listener) error {
 // Close shuts the application down, running OnModuleDestroy and
 // BeforeApplicationShutdown hooks, stopping the server if it is running, then
 // running OnApplicationShutdown hooks. It is safe to call more than once and
-// from any goroutine; every call returns once shutdown has finished.
+// from any goroutine. Every call returns once shutdown has finished or ctx
+// is done, whichever comes first; in the second case the error wraps
+// ctx.Err() and the remaining hooks keep running in the background.
 func (a *App) Close(ctx context.Context) error { return a.shutdown(ctx, "") }
 
 func (a *App) isClosing() bool {
@@ -877,39 +892,51 @@ func (a *App) isClosing() bool {
 
 func (a *App) shutdown(ctx context.Context, signal string) error {
 	a.shutdownMu.Do(func() {
-		defer close(a.closed)
 		a.mu.Lock()
 		a.closing = true
 		a.mu.Unlock()
-		var errs []error
-		insts := a.c.instances
-		reverse := func(fn func(any)) {
-			for i := len(insts) - 1; i >= 0; i-- {
-				fn(insts[i])
-			}
-		}
-		reverse(func(x any) {
-			if h, ok := x.(OnModuleDestroy); ok {
-				errs = append(errs, h.OnModuleDestroy(ctx))
-			}
-		})
-		reverse(func(x any) {
-			if h, ok := x.(BeforeApplicationShutdown); ok {
-				errs = append(errs, h.BeforeApplicationShutdown(ctx, signal))
-			}
-		})
-		a.mu.Lock()
-		srv := a.server
-		a.mu.Unlock()
-		if srv != nil {
-			errs = append(errs, srv.Shutdown(ctx))
-		}
-		reverse(func(x any) {
-			if h, ok := x.(OnApplicationShutdown); ok {
-				errs = append(errs, h.OnApplicationShutdown(ctx, signal))
-			}
-		})
-		a.shutdownErr = errors.Join(errs...)
+		go a.runShutdown(ctx, signal)
 	})
-	return a.shutdownErr
+	select {
+	case <-a.closed:
+		return a.shutdownErr
+	case <-ctx.Done():
+		// A hook is ignoring its context. Don't let it hang the caller (or the
+		// process, when Serve is shutting down after a signal).
+		return fmt.Errorf("nexgo: shutdown did not finish in time, a lifecycle hook may be ignoring its context: %w", ctx.Err())
+	}
+}
+
+// runShutdown runs the shutdown sequence once, then closes a.closed.
+func (a *App) runShutdown(ctx context.Context, signal string) {
+	defer close(a.closed)
+	var errs []error
+	insts := a.c.instances
+	reverse := func(fn func(any)) {
+		for i := len(insts) - 1; i >= 0; i-- {
+			fn(insts[i])
+		}
+	}
+	reverse(func(x any) {
+		if h, ok := x.(OnModuleDestroy); ok {
+			errs = append(errs, h.OnModuleDestroy(ctx))
+		}
+	})
+	reverse(func(x any) {
+		if h, ok := x.(BeforeApplicationShutdown); ok {
+			errs = append(errs, h.BeforeApplicationShutdown(ctx, signal))
+		}
+	})
+	a.mu.Lock()
+	srv := a.server
+	a.mu.Unlock()
+	if srv != nil {
+		errs = append(errs, srv.Shutdown(ctx))
+	}
+	reverse(func(x any) {
+		if h, ok := x.(OnApplicationShutdown); ok {
+			errs = append(errs, h.OnApplicationShutdown(ctx, signal))
+		}
+	})
+	a.shutdownErr = errors.Join(errs...)
 }

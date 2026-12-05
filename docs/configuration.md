@@ -65,7 +65,7 @@ cfg, err := nexgo.LoadConfig[Config]()
 | `env:"NAME"` | The variable to read. Fields without `env` are left alone. |
 | `default:"value"` | Used when the variable is unset or empty. A default that doesn't convert to the field's type, or that breaks the field's own `validate` rules, is a programming error: `LoadConfig` returns it before reading anything. |
 | `validate:"..."` | Any [validation rule](validation.md#validation-rules). |
-| `envPrefix:"DB_"` | On a nested struct field: prefixes its fields' names. Embedded structs are read too, whether their type is exported or not. |
+| `envPrefix:"DB_"` | On a nested struct field: prefixes its fields' names. Embedded structs are read too, whether their type is exported or not. Pointer sections (`DB *DBConfig`) and unexported fields holding `env` tags are startup errors, since they would never be loaded. |
 
 Supported types are the same as for query parameters: strings, booleans,
 numbers, `time.Duration` (`"5s"`, `"1h30m"`), any `encoding.TextUnmarshaler`

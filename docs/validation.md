@@ -60,10 +60,21 @@ be told apart:
 
 ```go
 type SearchInput struct {
-	Limit *int       `query:"limit"` // nil unless ?limit=... was sent
+	Limit *int       `query:"limit" validate:"omitempty,min=1,max=100"` // nil unless ?limit=... was sent
 	Since *time.Time `query:"since"`
 }
 ```
+
+Validation rules on a pointer apply to the value it points to, and `nil`
+passes, so optional inputs and partial (PATCH) bodies can be validated. Add
+`required` to reject `nil`.
+
+**Booleans** accept `1`, `t`, `true`, `0`, `f`, `false` and their upper-case
+forms (`strconv.ParseBool`). `?debug` and `?debug=` count as absent, so the
+field keeps its `default` (or `false`); `?debug=yes` is a `400`.
+
+**Unexported fields** are never written. A `param`, `query`, `header` or
+`validate` tag on one is a startup error.
 
 **Repeated values.** `query` fields can be slices of any of those types
 (`[]string`, `[]int`, `[]uuid.UUID`). A value that can't be converted fails
@@ -101,10 +112,24 @@ type UpdateUserInput struct {
 
 - The body is decoded first. Then every `param`, `query` and `header` field is reset and filled from its own source, so the body can never set them, even when the path, query or header is absent.
 - A request with no body skips decoding. Use `required` to insist on fields.
-- `Content-Type` must be `application/json`, a `+json` type, or absent. Anything else gets `415 Unsupported Media Type`.
+- `Content-Type` must be `application/json`, a `+json` type, or absent, in any letter case. Anything else gets `415 Unsupported Media Type`.
 - Malformed JSON gets `400` with `"invalid JSON body"`.
 - Bodies over 4 MiB get `413`. Change the limit for the app with `nexgo.WithMaxBodySize(n)`, or for one route with `nexgo.BodyLimit(n)`.
-- JSON keys must match the `json` names exactly (matching is case-sensitive). Unknown keys are ignored.
+- JSON keys must match the `json` names exactly (matching is case-sensitive). Unknown keys are ignored. NexGo has no strict-body option, but a codec can reject unknown keys, which then get `400` with `"invalid JSON body"`:
+
+  ```go
+  type strictJSON struct{}
+
+  func (strictJSON) Encode(w io.Writer, v any) error {
+  	return json.MarshalWrite(w, v, jsontext.AllowInvalidUTF8(true))
+  }
+
+  func (strictJSON) Decode(r io.Reader, v any) error {
+  	return json.UnmarshalRead(r, v, json.RejectUnknownMembers(true))
+  }
+
+  // nexgo.Create(AppModule, nexgo.WithJSONCodec(strictJSON{}))
+  ```
 
 ## Validation rules
 
@@ -125,7 +150,7 @@ type CreateUserDto struct {
 
 | Rule | Strings | Numbers | Slices and maps | Pointers |
 |---|---|---|---|---|
-| `required` | not empty | not zero | not empty | not nil |
+| `required` | not empty | not zero | not empty | not nil (other rules apply to the pointed-to value; `nil` passes them) |
 | `omitempty` | skip the remaining rules when the value is empty or zero ||||
 | `min=N` | at least N characters | ≥ N | at least N elements | |
 | `max=N` | at most N characters | ≤ N | at most N elements | |

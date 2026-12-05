@@ -150,7 +150,21 @@ func walkConfig(t reflect.Type, base uintptr, prefix string, out *[]configField)
 			}
 			continue
 		}
-		if !tagged || !f.IsExported() {
+		if !f.IsExported() {
+			if tagged && name != "-" {
+				return unexportedTag(t, f, "env")
+			}
+			if inner := nestedStruct(f.Type); inner != nil && hasEnvTags(inner, map[reflect.Type]bool{}) {
+				return fmt.Errorf("nexgo: config field %s.%s is unexported, so the env tags inside it have no effect; export the field", t, f.Name)
+			}
+			continue
+		}
+		if !tagged {
+			if f.Type.Kind() == reflect.Pointer {
+				if inner := nestedStruct(f.Type); inner != nil && hasEnvTags(inner, map[reflect.Type]bool{}) {
+					return fmt.Errorf("nexgo: config field %s.%s: %s holds env tags, but pointer sections are not loaded; use %s (a struct value)", t, f.Name, f.Type, f.Type.Elem())
+				}
+			}
 			continue
 		}
 		if name == "" || name == "-" {
@@ -215,6 +229,23 @@ func walkConfig(t reflect.Type, base uintptr, prefix string, out *[]configField)
 		*out = append(*out, cf)
 	}
 	return nil
+}
+
+func hasEnvTags(t reflect.Type, seen map[reflect.Type]bool) bool {
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if _, ok := f.Tag.Lookup("env"); ok {
+			return true
+		}
+		if inner := nestedStruct(f.Type); inner != nil && hasEnvTags(inner, seen) {
+			return true
+		}
+	}
+	return false
 }
 
 // source combines the lookup with any env files (lookup wins).
