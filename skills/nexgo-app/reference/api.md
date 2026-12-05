@@ -42,7 +42,7 @@ nexgo.Module(nexgo.ModuleOptions{
 nexgo.Value(&Config{...})                     // ready value under its own type
 nexgo.Provide[Iface](ctorOrValue)             // bind to an interface token
 nexgo.Token[T]()                              // token for Exports
-nexgo.ConfigModule[T](opts...)                // global module providing *T from env
+nexgo.ConfigModule[T](opts...)                // global module providing *T from env; store it in a variable
 ```
 
 Injectable built-ins: `*slog.Logger`.

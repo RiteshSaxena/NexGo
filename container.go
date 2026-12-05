@@ -296,8 +296,15 @@ func pickExport(m *moduleInst, t reflect.Type, from []*moduleInst, how string) (
 		if found == nil {
 			found, foundIn = p, im
 		} else if p != found {
-			return nil, fmt.Errorf("nexgo: %s is exported by both %s and %s, which %s %s, so it is ambiguous which one to inject; "+
-				"import only one of them, or register one under a different token", t, foundIn.name, im.name, m.name, how)
+			fix := "import only one of them, or register one under a different token"
+			if foundIn.name == im.name {
+				// Usually a module function such as nexgo.ConfigModule called
+				// in two places: each call is a separate module (and load).
+				fix = "they are two copies of the same module, made by calling its function (such as nexgo.ConfigModule) more than once; " +
+					"call it once, store the result in a variable, and import that variable everywhere"
+			}
+			return nil, fmt.Errorf("nexgo: %s is exported by both %s and %s, which %s %s, so it is ambiguous which one to inject; %s",
+				t, foundIn.name, im.name, m.name, how, fix)
 		}
 	}
 	return found, nil

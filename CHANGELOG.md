@@ -25,8 +25,8 @@
   of serving an app whose shutdown hooks have already run.
 - More misconfigurations fail at startup instead of being ignored: a
   `param`, `query`, `header`, `validate` or `env` tag on an unexported
-  field; a config section held by pointer (`DB *DBConfig`) or in an
-  unexported field; and two imports (or two global modules) exporting
+  field; a config section held by pointer, slice, array or map
+  (`DB *DBConfig`, `Servers []Section`) or in an unexported field; and two imports (or two global modules) exporting
   different providers for the same type, which used to resolve silently by
   import order.
 - `Close(ctx)` returns when `ctx` is done even if a lifecycle hook is still
@@ -140,6 +140,14 @@
   `WithShutdownTimeout`, and a second Ctrl-C ends the process.
 - `Content-Type` was matched case-sensitively, so `Application/JSON` got a
   `415`.
+- After a timed-out shutdown the server kept serving if the stuck step came
+  before stopping it. The server is now closed when shutdown gives up.
+- `Close` with an already-done context sometimes reported a timeout after a
+  shutdown that had finished cleanly, and a timeout caused by in-flight
+  requests was blamed on lifecycle hooks. Timeout errors now name the step
+  still running.
+- The error for `nexgo.ConfigModule` called inline in two modules now says
+  to create it once and store it in a variable.
 
 ### Performance
 

@@ -97,8 +97,10 @@ the shutdown hooks, and only then return: `nil` on a clean shutdown,
 otherwise the server error joined with any errors from the hooks.
 
 Shutdown after a signal is bounded by `WithShutdownTimeout`. If a hook
-ignores its context and is still running when the timeout ends, `Listen`
-returns an error wrapping `context.DeadlineExceeded` instead of hanging.
+ignores its context, or requests are still running, when the timeout ends,
+`Listen` closes the server anyway and returns an error wrapping
+`context.DeadlineExceeded` that names the step it was waiting for, instead
+of hanging.
 After the first signal NexGo stops listening for more, so a second Ctrl-C
 ends the process at once.
 
@@ -162,9 +164,12 @@ On shutdown, whether from `Listen` receiving a signal or from
 
 Shutdown runs at most once. Errors from every step are joined and returned.
 Concurrent calls to `Close` wait for the first one to finish and return the
-same result. Each call also returns when its own `ctx` is done, with an
-error wrapping `ctx.Err()`; the remaining hooks keep running in the
-background, receiving the first call's context.
+same result. Each call also returns when its own `ctx` is done (after a
+short grace for steps that respect it), with an error wrapping `ctx.Err()`
+that names the step still running. The server is closed at that point; any
+remaining hooks keep running in the background, receiving the first call's
+context. Once shutdown has finished, `Close` returns its result whatever
+state `ctx` is in.
 The hooks are described in
 [Modules and providers](modules.md#lifecycle-hooks).
 

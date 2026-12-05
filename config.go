@@ -154,16 +154,20 @@ func walkConfig(t reflect.Type, base uintptr, prefix string, out *[]configField)
 			if tagged && name != "-" {
 				return unexportedTag(t, f, "env")
 			}
-			if inner := nestedStruct(f.Type); inner != nil && hasEnvTags(inner, map[reflect.Type]bool{}) {
+			if inner := configSection(f.Type); inner != nil && hasEnvTags(inner, map[reflect.Type]bool{}) {
 				return fmt.Errorf("nexgo: config field %s.%s is unexported, so the env tags inside it have no effect; export the field", t, f.Name)
 			}
 			continue
 		}
 		if !tagged {
-			if f.Type.Kind() == reflect.Pointer {
-				if inner := nestedStruct(f.Type); inner != nil && hasEnvTags(inner, map[reflect.Type]bool{}) {
+			// Plain struct sections were walked above. A struct with env tags
+			// behind a pointer, slice, array or map would never be loaded.
+			if inner := configSection(f.Type); inner != nil && hasEnvTags(inner, map[reflect.Type]bool{}) {
+				if f.Type.Kind() == reflect.Pointer {
 					return fmt.Errorf("nexgo: config field %s.%s: %s holds env tags, but pointer sections are not loaded; use %s (a struct value)", t, f.Name, f.Type, f.Type.Elem())
 				}
+				return fmt.Errorf("nexgo: config field %s.%s: %s holds env tags, but sections in slices, arrays and maps are not loaded; "+
+					"use one struct field per section, or a comma-separated env value", t, f.Name, f.Type)
 			}
 			continue
 		}
@@ -231,6 +235,24 @@ func walkConfig(t reflect.Type, base uintptr, prefix string, out *[]configField)
 	return nil
 }
 
+// configSection returns the struct type behind a pointer, slice, array or
+// map field (any depth), or nil.
+func configSection(t reflect.Type) reflect.Type {
+	for {
+		switch t.Kind() {
+		case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
+			t = t.Elem()
+		case reflect.Struct:
+			if isOpaqueStruct(t) {
+				return nil
+			}
+			return t
+		default:
+			return nil
+		}
+	}
+}
+
 func hasEnvTags(t reflect.Type, seen map[reflect.Type]bool) bool {
 	if seen[t] {
 		return false
@@ -241,7 +263,7 @@ func hasEnvTags(t reflect.Type, seen map[reflect.Type]bool) bool {
 		if _, ok := f.Tag.Lookup("env"); ok {
 			return true
 		}
-		if inner := nestedStruct(f.Type); inner != nil && hasEnvTags(inner, seen) {
+		if inner := configSection(f.Type); inner != nil && hasEnvTags(inner, seen) {
 			return true
 		}
 	}

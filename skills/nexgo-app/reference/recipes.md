@@ -133,7 +133,8 @@ type Config struct {
 	Origins     []string      `env:"CORS_ORIGINS"` // comma-separated
 }
 
-// Root module: Imports: []*nexgo.ModuleDef{nexgo.ConfigModule[Config](nexgo.EnvFiles(".env"))}
+// Once, in a variable: var ConfigModule = nexgo.ConfigModule[Config](nexgo.EnvFiles(".env"))
+// Root module:         Imports: []*nexgo.ModuleDef{ConfigModule}
 // Anywhere: func NewDB(cfg *Config) (*DB, error)
 // In main:  cfg := nexgo.MustGet[*Config](app); app.Listen(":" + strconv.Itoa(cfg.Port))
 ```

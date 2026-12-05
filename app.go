@@ -80,6 +80,7 @@ type App struct {
 	closing     bool // set by shutdown under mu; Serve refuses to start once it is
 	shutdownMu  sync.Once
 	shutdownErr error
+	shutdownAt  atomic.Pointer[string] // the shutdown step running now, for timeout errors
 	closed      chan struct{}
 	routes      []RouteInfo
 }
@@ -898,14 +899,43 @@ func (a *App) shutdown(ctx context.Context, signal string) error {
 		go a.runShutdown(ctx, signal)
 	})
 	select {
+	case <-a.closed: // finished: report its result even if ctx is done too
+		return a.shutdownErr
+	default:
+	}
+	select {
 	case <-a.closed:
 		return a.shutdownErr
 	case <-ctx.Done():
-		// A hook is ignoring its context. Don't let it hang the caller (or the
-		// process, when Serve is shutting down after a signal).
-		return fmt.Errorf("nexgo: shutdown did not finish in time, a lifecycle hook may be ignoring its context: %w", ctx.Err())
 	}
+	// The remaining steps see the same done context. Give those that respect
+	// it a moment to return, so their real errors are reported.
+	select {
+	case <-a.closed:
+		return a.shutdownErr
+	case <-time.After(shutdownGrace):
+	}
+	// Something is stuck. Don't let it hang the caller (or the process, when
+	// Serve is shutting down after a signal), and stop serving requests even
+	// though the steps before the server's shutdown haven't finished.
+	a.mu.Lock()
+	srv := a.server
+	a.mu.Unlock()
+	if srv != nil {
+		srv.Close()
+	}
+	step := "starting"
+	if s := a.shutdownAt.Load(); s != nil {
+		step = *s
+	}
+	return fmt.Errorf("nexgo: shutdown did not finish in time, still %s: %w", step, ctx.Err())
 }
+
+// shutdownGrace is how long a timed-out shutdown waits for steps to notice
+// their context is done before giving up on them.
+const shutdownGrace = 100 * time.Millisecond
+
+func (a *App) setShutdownStep(s string) { a.shutdownAt.Store(&s) }
 
 // runShutdown runs the shutdown sequence once, then closes a.closed.
 func (a *App) runShutdown(ctx context.Context, signal string) {
@@ -917,11 +947,13 @@ func (a *App) runShutdown(ctx context.Context, signal string) {
 			fn(insts[i])
 		}
 	}
+	a.setShutdownStep("running OnModuleDestroy hooks (one may be ignoring its context)")
 	reverse(func(x any) {
 		if h, ok := x.(OnModuleDestroy); ok {
 			errs = append(errs, h.OnModuleDestroy(ctx))
 		}
 	})
+	a.setShutdownStep("running BeforeApplicationShutdown hooks (one may be ignoring its context)")
 	reverse(func(x any) {
 		if h, ok := x.(BeforeApplicationShutdown); ok {
 			errs = append(errs, h.BeforeApplicationShutdown(ctx, signal))
@@ -931,8 +963,13 @@ func (a *App) runShutdown(ctx context.Context, signal string) {
 	srv := a.server
 	a.mu.Unlock()
 	if srv != nil {
-		errs = append(errs, srv.Shutdown(ctx))
+		a.setShutdownStep("waiting for in-flight requests")
+		if err := srv.Shutdown(ctx); err != nil {
+			srv.Close() // Shutdown leaves the busy connections open when ctx ends
+			errs = append(errs, fmt.Errorf("nexgo: in-flight requests did not finish in time and their connections were closed: %w", err))
+		}
 	}
+	a.setShutdownStep("running OnApplicationShutdown hooks (one may be ignoring its context)")
 	reverse(func(x any) {
 		if h, ok := x.(OnApplicationShutdown); ok {
 			errs = append(errs, h.OnApplicationShutdown(ctx, signal))

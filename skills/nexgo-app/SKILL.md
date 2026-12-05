@@ -126,8 +126,11 @@ var Module = nexgo.Module(nexgo.ModuleOptions{
 // main.go
 var AppModule = nexgo.Module(nexgo.ModuleOptions{
 	Name:    "AppModule",
-	Imports: []*nexgo.ModuleDef{nexgo.ConfigModule[config.Config](nexgo.EnvFiles(".env")), orders.Module},
+	Imports: []*nexgo.ModuleDef{config.Module, orders.Module},
 })
+
+// config/config.go: create the config module once, in a variable.
+// var Module = nexgo.ConfigModule[Config](nexgo.EnvFiles(".env"))
 
 // NewApp holds all global setup so main and tests share it.
 func NewApp(opts ...nexgo.Option) (*nexgo.App, error) {

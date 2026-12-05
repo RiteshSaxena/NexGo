@@ -24,18 +24,22 @@ type DBConfig struct {
 ## As a module
 
 `nexgo.ConfigModule[T]` is a global module that loads `T` once during
-`Create` and makes `*T` injectable everywhere:
+`Create` and makes `*T` injectable everywhere. Create it once and keep it
+in a variable:
 
 ```go
+var ConfigModule = nexgo.ConfigModule[Config](nexgo.EnvFiles(".env"))
+
 var AppModule = nexgo.Module(nexgo.ModuleOptions{
-	Imports: []*nexgo.ModuleDef{
-		nexgo.ConfigModule[Config](nexgo.EnvFiles(".env")),
-		users.Module,
-	},
+	Imports: []*nexgo.ModuleDef{ConfigModule, users.Module},
 })
 
 func NewUsersRepository(cfg *Config) (*UsersRepository, error) { ... }
 ```
+
+Each call to `nexgo.ConfigModule` makes a separate module that loads its
+own copy. Calling it inline in two places makes `*Config` ambiguous, and
+`Create` fails asking you to use one variable.
 
 If anything is missing or invalid, `Create` fails and lists every problem
 at once:
@@ -65,7 +69,7 @@ cfg, err := nexgo.LoadConfig[Config]()
 | `env:"NAME"` | The variable to read. Fields without `env` are left alone. |
 | `default:"value"` | Used when the variable is unset or empty. A default that doesn't convert to the field's type, or that breaks the field's own `validate` rules, is a programming error: `LoadConfig` returns it before reading anything. |
 | `validate:"..."` | Any [validation rule](validation.md#validation-rules). |
-| `envPrefix:"DB_"` | On a nested struct field: prefixes its fields' names. Embedded structs are read too, whether their type is exported or not. Pointer sections (`DB *DBConfig`) and unexported fields holding `env` tags are startup errors, since they would never be loaded. |
+| `envPrefix:"DB_"` | On a nested struct field: prefixes its fields' names. Embedded structs are read too, whether their type is exported or not. Sections behind a pointer, slice, array or map (`DB *DBConfig`, `Servers []Section`) and unexported fields holding `env` tags are startup errors, since they would never be loaded. |
 
 Supported types are the same as for query parameters: strings, booleans,
 numbers, `time.Duration` (`"5s"`, `"1h30m"`), any `encoding.TextUnmarshaler`

@@ -1154,3 +1154,139 @@ func TestAmbiguousImportsAreAnError(t *testing.T) {
 		t.Fatalf("same provider through two imports: %v", err)
 	}
 }
+
+// --- Close after a finished shutdown reports its result, even with a done
+// context.
+
+func TestCloseAfterShutdownIgnoresDoneContext(t *testing.T) {
+	app := mustApp(t, Module(ModuleOptions{}))
+	if err := app.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i := 0; i < 200; i++ {
+		if err := app.Close(ctx); err != nil {
+			t.Fatalf("call %d: %v", i, err)
+		}
+	}
+}
+
+// --- When shutdown times out, the server stops anyway.
+
+type stuckDestroy struct{ release chan struct{} }
+
+func (h *stuckDestroy) OnModuleDestroy(context.Context) error {
+	<-h.release
+	return nil
+}
+
+func TestShutdownTimeoutStopsServer(t *testing.T) {
+	hook := &stuckDestroy{release: make(chan struct{})}
+	defer close(hook.release)
+	ctrl := ctrlFunc(func(r *Router) { r.Get("/x", func(c *Ctx) error { return c.Text(200, "alive") }) })
+	app := mustApp(t, Module(ModuleOptions{Providers: []any{Value(hook)}, Controllers: []any{func() ctrlFunc { return ctrl }}}),
+		WithShutdownTimeout(300*time.Millisecond))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- app.Serve(ln) }()
+	url := "http://" + ln.Addr().String() + "/x"
+	waitUp(t, url)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if err := app.Close(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Close = %v", err)
+	}
+	if res, err := (&http.Client{Timeout: time.Second}).Get(url); err == nil {
+		res.Body.Close()
+		t.Fatalf("still serving after the shutdown timed out: %d", res.StatusCode)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve did not return")
+	}
+}
+
+func waitUp(t *testing.T, url string) {
+	t.Helper()
+	for i := 0; i < 100; i++ {
+		if res, err := http.Get(url); err == nil {
+			res.Body.Close()
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("server did not start")
+}
+
+// --- A shutdown timeout names what it was waiting for.
+
+func TestShutdownTimeoutNamesInFlightRequests(t *testing.T) {
+	started := make(chan struct{})
+	ctrl := ctrlFunc(func(r *Router) {
+		r.Get("/slow", func(c *Ctx) error {
+			close(started)
+			time.Sleep(600 * time.Millisecond)
+			return c.Text(200, "done")
+		})
+	})
+	app := mustApp(t, Module(ModuleOptions{Controllers: []any{func() ctrlFunc { return ctrl }}}))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- app.Serve(ln) }()
+	defer func() { <-served }() // don't leave Serve running into other tests
+	go http.Get("http://" + ln.Addr().String() + "/slow")
+	<-started
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	err = app.Close(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "in-flight requests") || strings.Contains(err.Error(), "hook") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// --- The same ConfigModule written inline twice gets an error that says
+// how to fix it.
+
+type twiceConfig struct {
+	Port int `env:"PORT" default:"3000"`
+}
+
+func TestDuplicateModuleInstancesGetAHint(t *testing.T) {
+	a := Module(ModuleOptions{Name: "A", Imports: []*ModuleDef{ConfigModule[twiceConfig]()}})
+	b := Module(ModuleOptions{Name: "B", Imports: []*ModuleDef{ConfigModule[twiceConfig]()}})
+	// The root sees both copies as global modules.
+	_, err := Create(Module(ModuleOptions{Imports: []*ModuleDef{a, b},
+		Providers: []any{func(c *twiceConfig) *needsSalute { return nil }}}), quiet...)
+	if err == nil || !strings.Contains(err.Error(), "variable") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// --- Config sections in slices or maps are startup errors, like pointer
+// sections.
+
+func TestConfigSectionsInCollectionsAreErrors(t *testing.T) {
+	type section struct {
+		Host string `env:"HOST" validate:"required"`
+	}
+	none := ConfigLookup(func(string) (string, bool) { return "", false })
+	if _, err := LoadConfig[struct{ Servers []section }](none); err == nil || !strings.Contains(err.Error(), "Servers") {
+		t.Errorf("slice section: %v", err)
+	}
+	if _, err := LoadConfig[struct{ Servers map[string]section }](none); err == nil || !strings.Contains(err.Error(), "Servers") {
+		t.Errorf("map section: %v", err)
+	}
+	if _, err := LoadConfig[struct{ Servers [2]section }](none); err == nil || !strings.Contains(err.Error(), "Servers") {
+		t.Errorf("array section: %v", err)
+	}
+}
