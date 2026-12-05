@@ -35,10 +35,16 @@ jobs:
         run: go tool cover -func=coverage.out | tail -1
 
       - name: Fuzz (short)
+        # Every Fuzz target in the package, so new ones are picked up.
+        shell: bash # the loop relies on word splitting
         run: |
-          go test -run '^$' -fuzz '^FuzzRouter$' -fuzztime 20s .
-          go test -run '^$' -fuzz '^FuzzBind$' -fuzztime 20s .
-          go test -run '^$' -fuzz '^FuzzQueryScan$' -fuzztime 20s .
+          set -e
+          targets=$(go test -list '^Fuzz' . | grep '^Fuzz')
+          test -n "$targets"
+          for f in $targets; do
+            echo "== $f"
+            go test -run '^$' -fuzz "^$f\$" -fuzztime 20s .
+          done
 
       - name: Benchmarks compile and run once
         run: go test -run '^$' -bench . -benchtime 1x ./...

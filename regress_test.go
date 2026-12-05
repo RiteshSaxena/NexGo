@@ -1290,3 +1290,82 @@ func TestConfigSectionsInCollectionsAreErrors(t *testing.T) {
 		t.Errorf("array section: %v", err)
 	}
 }
+
+// --- A panicking shutdown hook becomes an error: the process survives, and
+// the other hooks and the server shutdown still run.
+
+type panicDestroy struct{}
+
+func (panicDestroy) OnModuleDestroy(context.Context) error { panic("destroy exploded") }
+
+type recordShutdown struct{ called atomic.Bool }
+
+func (r *recordShutdown) OnApplicationShutdown(context.Context, string) error {
+	r.called.Store(true)
+	return nil
+}
+
+func TestPanickingShutdownHookIsAnError(t *testing.T) {
+	rec := &recordShutdown{}
+	app := mustApp(t, Module(ModuleOptions{Providers: []any{Value(panicDestroy{}), Value(rec)}}))
+	err := app.Close(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "panicked") || !strings.Contains(err.Error(), "destroy exploded") {
+		t.Fatalf("got %v", err)
+	}
+	if !rec.called.Load() {
+		t.Fatal("later hooks were skipped")
+	}
+}
+
+// --- A later Close with a shorter context stops waiting but doesn't cut
+// short the shutdown started by the first caller.
+
+func TestLaterCloseDoesNotForceShutdown(t *testing.T) {
+	started := make(chan struct{})
+	ctrl := ctrlFunc(func(r *Router) {
+		r.Get("/slow", func(c *Ctx) error {
+			close(started)
+			time.Sleep(500 * time.Millisecond)
+			return c.Text(200, "done")
+		})
+	})
+	app := mustApp(t, Module(ModuleOptions{Controllers: []any{func() ctrlFunc { return ctrl }}}))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- app.Serve(ln) }()
+	defer func() { <-served }()
+	got := make(chan string, 1)
+	go func() {
+		res, err := http.Get("http://" + ln.Addr().String() + "/slow")
+		if err != nil {
+			got <- err.Error()
+			return
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		got <- string(b)
+	}()
+	<-started
+
+	first := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		first <- app.Close(ctx)
+	}()
+	time.Sleep(50 * time.Millisecond) // let the first Close start the shutdown
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	if err := app.Close(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("second Close = %v", err)
+	}
+	if body := <-got; body != "done" {
+		t.Fatalf("in-flight request was cut: %s", body)
+	}
+	if err := <-first; err != nil {
+		t.Fatalf("first Close = %v", err)
+	}
+}

@@ -30,7 +30,12 @@
   different providers for the same type, which used to resolve silently by
   import order.
 - `Close(ctx)` returns when `ctx` is done even if a lifecycle hook is still
-  running, with an error wrapping `ctx.Err()`.
+  running, with an error wrapping `ctx.Err()`. The first call's `ctx`
+  bounds the shutdown and closes the server when it ends; a later call's
+  only bounds its own wait.
+- A panic in a shutdown hook is returned as an error from `Close` (and
+  `Listen`/`Serve`) instead of propagating, and the remaining hooks still
+  run.
 
 ### Added
 
@@ -64,7 +69,7 @@
   lists `HEAD` wherever `GET` is allowed, and `OPTIONS`.
 - Encoded slashes (`%2F`) stay inside a path segment, and param values are
   unescaped.
-- Fuzz tests for the router, the binder and query parsing, and a CI workflow.
+- Fuzz tests for the router, the binder, query parsing and `.env` values, and a CI workflow.
 - Validation rules on pointer fields (`Limit *int` with
   `validate:"omitempty,min=1"`, `Email *string` with `validate:"email"`)
   apply to the pointed-to value; `nil` passes. They used to be a startup

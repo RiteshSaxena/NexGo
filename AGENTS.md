@@ -25,7 +25,7 @@ gofmt -l .                                   # must print nothing
 go vet ./...
 go test -race -count=1 ./...                 # the full suite; always with -race
 go test -run '^$' -bench . -benchmem -count 5 .
-go test -run '^$' -fuzz '^FuzzBind$' -fuzztime 30s .     # also FuzzRouter, FuzzQueryScan
+go test -run '^$' -fuzz '^FuzzBind$' -fuzztime 30s .     # also FuzzRouter, FuzzQueryScan, FuzzEnvValue
 ```
 
 CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs gofmt, vet,

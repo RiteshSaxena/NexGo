@@ -166,10 +166,18 @@ Shutdown runs at most once. Errors from every step are joined and returned.
 Concurrent calls to `Close` wait for the first one to finish and return the
 same result. Each call also returns when its own `ctx` is done (after a
 short grace for steps that respect it), with an error wrapping `ctx.Err()`
-that names the step still running. The server is closed at that point; any
-remaining hooks keep running in the background, receiving the first call's
-context. Once shutdown has finished, `Close` returns its result whatever
+that names the step still running. Remaining hooks keep running in the
+background. Once shutdown has finished, `Close` returns its result whatever
 state `ctx` is in.
+
+The first call's `ctx` bounds the shutdown itself: the hooks receive it,
+and when it ends the server is closed, cutting off requests still running.
+A later call's `ctx` only bounds how long that call waits, so a short
+timeout there can't cut short a graceful shutdown already under way.
+
+A hook that panics doesn't stop the shutdown: the panic becomes an error
+(`nexgo: *db.Pool.OnModuleDestroy panicked: ...`) joined into the result,
+and the remaining steps still run.
 The hooks are described in
 [Modules and providers](modules.md#lifecycle-hooks).
 

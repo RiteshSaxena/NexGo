@@ -882,7 +882,9 @@ func (a *App) Serve(ln net.Listener) error {
 // running OnApplicationShutdown hooks. It is safe to call more than once and
 // from any goroutine. Every call returns once shutdown has finished or ctx
 // is done, whichever comes first; in the second case the error wraps
-// ctx.Err() and the remaining hooks keep running in the background.
+// ctx.Err() and the remaining hooks keep running in the background. The
+// first call's ctx bounds the shutdown itself: when it ends, the server is
+// closed. A later call's ctx only bounds how long that call waits.
 func (a *App) Close(ctx context.Context) error { return a.shutdown(ctx, "") }
 
 func (a *App) isClosing() bool {
@@ -892,7 +894,9 @@ func (a *App) isClosing() bool {
 }
 
 func (a *App) shutdown(ctx context.Context, signal string) error {
+	first := false // this call started the shutdown, so its ctx is the one the hooks got
 	a.shutdownMu.Do(func() {
+		first = true
 		a.mu.Lock()
 		a.closing = true
 		a.mu.Unlock()
@@ -915,18 +919,24 @@ func (a *App) shutdown(ctx context.Context, signal string) error {
 		return a.shutdownErr
 	case <-time.After(shutdownGrace):
 	}
-	// Something is stuck. Don't let it hang the caller (or the process, when
-	// Serve is shutting down after a signal), and stop serving requests even
-	// though the steps before the server's shutdown haven't finished.
+	step := "starting"
+	if s := a.shutdownAt.Load(); s != nil {
+		step = *s
+	}
+	if !first {
+		// A later caller only stops waiting; the shutdown keeps the time the
+		// first caller gave it.
+		return fmt.Errorf("nexgo: stopped waiting for shutdown, still %s: %w", step, ctx.Err())
+	}
+	// The shutdown's own time is up and something is stuck. Don't let it hang
+	// the caller (or the process, when Serve is shutting down after a
+	// signal), and stop serving requests even though the steps before the
+	// server's shutdown haven't finished.
 	a.mu.Lock()
 	srv := a.server
 	a.mu.Unlock()
 	if srv != nil {
 		srv.Close()
-	}
-	step := "starting"
-	if s := a.shutdownAt.Load(); s != nil {
-		step = *s
 	}
 	return fmt.Errorf("nexgo: shutdown did not finish in time, still %s: %w", step, ctx.Err())
 }
@@ -936,6 +946,18 @@ func (a *App) shutdown(ctx context.Context, signal string) error {
 const shutdownGrace = 100 * time.Millisecond
 
 func (a *App) setShutdownStep(s string) { a.shutdownAt.Store(&s) }
+
+// runHook calls a shutdown hook, turning a panic into an error. Shutdown runs
+// on its own goroutine, where nobody else could recover it: a panic would
+// end the process and skip the remaining hooks.
+func runHook(x any, name string, fn func() error) (err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			err = fmt.Errorf("nexgo: %T.%s panicked: %v", x, name, rec)
+		}
+	}()
+	return fn()
+}
 
 // runShutdown runs the shutdown sequence once, then closes a.closed.
 func (a *App) runShutdown(ctx context.Context, signal string) {
@@ -950,13 +972,13 @@ func (a *App) runShutdown(ctx context.Context, signal string) {
 	a.setShutdownStep("running OnModuleDestroy hooks (one may be ignoring its context)")
 	reverse(func(x any) {
 		if h, ok := x.(OnModuleDestroy); ok {
-			errs = append(errs, h.OnModuleDestroy(ctx))
+			errs = append(errs, runHook(x, "OnModuleDestroy", func() error { return h.OnModuleDestroy(ctx) }))
 		}
 	})
 	a.setShutdownStep("running BeforeApplicationShutdown hooks (one may be ignoring its context)")
 	reverse(func(x any) {
 		if h, ok := x.(BeforeApplicationShutdown); ok {
-			errs = append(errs, h.BeforeApplicationShutdown(ctx, signal))
+			errs = append(errs, runHook(x, "BeforeApplicationShutdown", func() error { return h.BeforeApplicationShutdown(ctx, signal) }))
 		}
 	})
 	a.mu.Lock()
@@ -972,7 +994,7 @@ func (a *App) runShutdown(ctx context.Context, signal string) {
 	a.setShutdownStep("running OnApplicationShutdown hooks (one may be ignoring its context)")
 	reverse(func(x any) {
 		if h, ok := x.(OnApplicationShutdown); ok {
-			errs = append(errs, h.OnApplicationShutdown(ctx, signal))
+			errs = append(errs, runHook(x, "OnApplicationShutdown", func() error { return h.OnApplicationShutdown(ctx, signal) }))
 		}
 	})
 	a.shutdownErr = errors.Join(errs...)

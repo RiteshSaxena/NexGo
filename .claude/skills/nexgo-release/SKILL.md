@@ -39,6 +39,7 @@ go test -race -count=1 ./...
 go test -run '^$' -fuzz '^FuzzBind$' -fuzztime 30s .
 go test -run '^$' -fuzz '^FuzzRouter$' -fuzztime 30s .
 go test -run '^$' -fuzz '^FuzzQueryScan$' -fuzztime 30s .
+go test -run '^$' -fuzz '^FuzzEnvValue$' -fuzztime 30s .
 go test -run '^$' -bench . -benchmem -count 5 .
 go mod tidy && git diff --exit-code go.mod   # no stray dependencies
 ```

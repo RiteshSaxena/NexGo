@@ -49,7 +49,7 @@ Then work through this checklist.
   gofmt -l .                      # must print nothing
   go vet ./...
   go test -race -count=1 ./...
-  go test -run '^$' -fuzz '^FuzzBind$' -fuzztime 20s .    # plus FuzzRouter / FuzzQueryScan if relevant
+  go test -run '^$' -fuzz '^FuzzBind$' -fuzztime 20s .    # plus FuzzRouter / FuzzQueryScan / FuzzEnvValue if relevant
   ```
 
 - **Fuzz crashes:** if a fuzzer finds one, keep the saved input under `testdata/fuzz/`, fix the bug, and add an explicit regression test as well.
