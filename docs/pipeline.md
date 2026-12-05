@@ -58,9 +58,21 @@ func NewAuthGuard(tokens *TokenService) *AuthGuard { return &AuthGuard{tokens: t
 ```
 
 - If the constructor's type is also registered as a provider visible from that module, the existing provider instance is used.
-- Otherwise the constructor runs once per module and the result is reused by every route in that module.
+- Otherwise the constructor runs once for each place it is declared. `r.UseGuards(NewAuthGuard)` on a controller builds one instance shared by that controller's routes. Global enhancers are built once, in the root module.
 - These instances are shared across concurrent requests, so keep them stateless or make them goroutine-safe.
-- They receive `OnApplicationBootstrap` and the shutdown hooks. Register the type as a provider if it also needs `OnModuleInit`.
+- They receive every lifecycle hook, `OnModuleInit` included. It runs during `Init`, before `OnApplicationBootstrap`.
+
+Because each declaration gets its own instance, a factory that returns a
+configured constructor works as expected:
+
+```go
+func RoleGuard(role string) func(*Users) *roleGuard {
+	return func(u *Users) *roleGuard { return &roleGuard{users: u, role: role} }
+}
+
+r.Get("/admin", h, nexgo.Guards(RoleGuard("admin")))
+r.Get("/staff", h, nexgo.Guards(RoleGuard("staff"))) // a separate guard
+```
 
 Middleware has no constructor form. Build middleware that needs
 dependencies in `main`, after `Create`:
@@ -125,6 +137,10 @@ app.Use(
 Register CORS with `app.Use` so it can answer preflight `OPTIONS` requests
 for any path.
 
+`AllowCredentials` requires an explicit `Origins` list. Combining it with
+the `*` default would let any site make credentialed requests, so `CORS`
+panics at startup instead.
+
 ### Standard `net/http` middleware
 
 Wrap any `func(http.Handler) http.Handler` with `nexgo.FromHTTP`:
@@ -132,6 +148,12 @@ Wrap any `func(http.Handler) http.Handler` with `nexgo.FromHTTP`:
 ```go
 app.Use(nexgo.FromHTTP(gziphandler.GzipHandler))
 ```
+
+The wrapped handler gets its own `*nexgo.Ctx`, so middleware that keeps
+running the handler after it has answered (such as `http.TimeoutHandler`)
+can't interfere with later requests. If the middleware never calls the
+handler, or answers before the handler starts, the rest of the pipeline is
+skipped.
 
 The adapter allocates a little per request. Prefer native middleware on hot paths.
 

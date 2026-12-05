@@ -24,15 +24,16 @@ func main() {
 
 ## Startup phases
 
-1. **`Create`** builds the dependency graph, constructs every provider and controller, and runs `OnModuleInit` hooks. Dependency errors are returned here.
+1. **`Create`** builds the dependency graph, constructs every provider and controller, and runs `OnModuleInit` hooks. Dependency errors are returned here. If `Create` fails, the providers it already built get their shutdown hooks, so connections opened so far are closed.
 2. **Global setup.** Call `SetGlobalPrefix`, `Use` and the `UseGlobal...` methods.
-3. **`Init`** calls each controller's `Routes`, compiles every route, and runs `OnApplicationBootstrap` hooks. Route conflicts, unsupported handler types and invalid validation tags are reported here.
+3. **`Init`** calls each controller's `Routes`, compiles every route, builds guards, interceptors, pipes and filters given as constructors (running their `OnModuleInit`), and runs `OnApplicationBootstrap` hooks. Route conflicts, unsupported handler types and invalid validation tags are reported here.
 4. **Serving.**
 
 `Listen`, `Serve` and the first `ServeHTTP` call run `Init` automatically.
 Call `app.Init()` yourself to catch configuration errors before serving.
-`Init` runs once, so global setup must happen before it. Settings added
-afterwards are ignored.
+`Init` runs once, so global setup must happen before it. Calling
+`SetGlobalPrefix`, `Use` or a `UseGlobal...` method after `Init` has started
+panics, so a misplaced call fails loudly instead of being ignored.
 
 ## Options
 
@@ -40,7 +41,7 @@ afterwards are ignored.
 |---|---|---|
 | `nexgo.WithLogger(*slog.Logger)` | `slog.Default()` | Framework logs. Also the injectable `*slog.Logger`. |
 | `nexgo.WithJSONCodec(codec)` | `encoding/json/v2` | JSON encoder and decoder for bodies and responses. |
-| `nexgo.WithMaxBodySize(n)` | 4 MiB | Maximum JSON body size. `0` or less disables the limit. |
+| `nexgo.WithMaxBodySize(n)` | 4 MiB | Maximum request body size for every route, whether the body is bound or read directly from `c.Request.Body`. `0` or less disables the limit. Override per route with `nexgo.BodyLimit(n)`. |
 | `nexgo.WithoutValidation()` | validation on | Disables `validate` tags. |
 | `nexgo.WithShutdownTimeout(d)` | 10s | How long graceful shutdown may take. |
 | `nexgo.WithServer(func(*http.Server))` | | Adjust the server `Listen` creates (timeouts, limits). |
@@ -89,9 +90,10 @@ app.Listen(":3000")        // listen on an address
 app.Serve(listener)        // or use a listener you created
 ```
 
-Both block until the process receives `SIGINT` or `SIGTERM`, or the server
-fails. On a signal they shut down gracefully and return `nil` (or the
-shutdown hooks' errors).
+Both block until the process receives `SIGINT` or `SIGTERM`, `app.Close` is
+called, or the server fails. In every case they shut down gracefully, run
+the shutdown hooks, and only then return: `nil` on a clean shutdown,
+otherwise the server error joined with any errors from the hooks.
 
 The server has `ReadHeaderTimeout` of 10s and `IdleTimeout` of 120s. Change
 these, or set any other `http.Server` field, with `WithServer`:
@@ -149,6 +151,8 @@ On shutdown, whether from `Listen` receiving a signal or from
 4. `OnApplicationShutdown`, in reverse creation order.
 
 Shutdown runs at most once. Errors from every step are joined and returned.
+Concurrent calls to `Close` wait for the first one to finish and return the
+same result.
 The hooks are described in
 [Modules and providers](modules.md#lifecycle-hooks).
 

@@ -42,13 +42,16 @@ Each takes `(path string, handler any, opts ...nexgo.RouteOption)`.
 | `/users/:id` | `/users/42` | `c.Param("id") == "42"` |
 | `/orgs/:org/repos/:repo` | `/orgs/acme/repos/api` | two params |
 | `/files/*path` | `/files/a/b/c.txt`, `/files/` | `c.Param("path") == "a/b/c.txt"` |
+| `/files/:name` | `/files/a%2Fb.txt` | `c.Param("name") == "a/b.txt"` |
 
 - **Matching priority:** static segments win over `:params`, which win over `*wildcards`. `/users/me` and `/users/:id` can coexist, and `/users/me` matches the static route.
 - **Wildcards** must be the last segment. A bare `*` is named `"*"`.
 - **Trailing slashes** are ignored: `/users/` matches `/users`.
 - **Conflicts** are startup errors: two routes using different param names at the same position (`/users/:id` and `/users/:name/posts`), duplicate routes, or more than 16 params in one route.
+- **Encoded slashes** (`%2F`) stay inside their segment, so a `:param` can hold a value containing `/`. Param values are unescaped.
 - **HEAD** requests fall back to the GET route when no HEAD route exists.
-- **Unmatched paths** return `404` with `"Cannot GET /path"`. A path that exists under other methods returns `405` with an `Allow` header.
+- **OPTIONS** requests to a path with no `OPTIONS` route get `204` with an `Allow` header. Register an `OPTIONS` route, or CORS middleware, to answer them differently.
+- **Unmatched paths** return `404` with `"Cannot GET /path"`. A path that exists under other methods returns `405` with an `Allow` header. `Allow` includes `HEAD` wherever `GET` is allowed, and `OPTIONS`.
 
 ## Prefixes and groups
 
@@ -88,6 +91,7 @@ Options passed after the handler apply to that route only:
 |---|---|
 | `nexgo.HTTPCode(code)` | Success status. Default: `201` for POST, `200` otherwise. |
 | `nexgo.Header(name, value)` | Static response header. |
+| `nexgo.BodyLimit(n)` | Maximum request body size for this route, replacing `WithMaxBodySize`. `0` or less removes the limit. |
 | `nexgo.Guards(...)` | Route guards ([pipeline](pipeline.md#guards)). |
 | `nexgo.Interceptors(...)` | Route interceptors. |
 | `nexgo.Pipes(...)` | Route pipes. |
@@ -208,7 +212,7 @@ Every handler, guard, interceptor, pipe and filter receives a `*nexgo.Ctx`.
 | `c.NoContent(status)` | status only |
 | `c.Redirect(status, url)` | redirect |
 | `c.SetHeader(name, value)` | set a response header |
-| `c.Response()` | the `http.ResponseWriter` (supports `http.ResponseController` for flushing, hijacking and deadlines) |
+| `c.Response()` | the `http.ResponseWriter`. It implements `http.Hijacker` and `io.ReaderFrom` when the server's writer does, and works with `http.ResponseController` for flushing, hijacking and deadlines |
 | `c.Written()`, `c.StatusCode()` | whether a response has started, and its status |
 
 | Request-scoped data | |

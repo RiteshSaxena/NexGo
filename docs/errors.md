@@ -74,12 +74,13 @@ is written. The error is still logged as above.
 |---|---|---|
 | No route matches | 404 | `Cannot GET /path` |
 | Path exists, method doesn't | 405 | `Method Not Allowed` (plus an `Allow` header) |
+| `OPTIONS` on a path with no `OPTIONS` route | 204 | no body (`Allow` header lists the methods) |
 | Guard returned `false` | 403 | `Forbidden resource` |
 | Path/query/header value can't be converted | 400 | `id must be a valid int` |
 | Validation failed | 400 | list of messages |
 | Malformed JSON body | 400 | `invalid JSON body` |
 | Body has the wrong `Content-Type` | 415 | `Content-Type must be application/json` |
-| Body larger than the limit | 413 | `Request Entity Too Large` |
+| Body larger than the limit | 413 | `Request Entity Too Large` (also when a raw handler returns the `*http.MaxBytesError` from reading `c.Request.Body`) |
 | Panic | 500 | `Internal server error` |
 
 ## Exception filters
@@ -167,7 +168,8 @@ func (f *ErrorReporter) Catch(c *nexgo.Ctx, err error) error {
 ## Panics
 
 A panic anywhere in the pipeline is recovered. NexGo logs it with a stack
-trace and sends the error through the **global** filters and then the
-default filter, which responds with a `500`. Route and controller filters
-are skipped for panics. `http.ErrAbortHandler` is re-raised so `net/http` can
-abort the connection as intended.
+trace and turns it into an error (`panic: <value>`) that goes through the
+same filters as a returned error: route, group, controller, global, then the
+default filter, which responds with a `500`. A panic in global middleware
+reaches the global filters. `http.ErrAbortHandler` is re-raised so
+`net/http` can abort the connection as intended.

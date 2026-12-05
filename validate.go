@@ -34,14 +34,15 @@ type rule struct {
 }
 
 type fieldRules struct {
-	name      string
-	offset    uintptr
-	omitempty bool
-	isZero    check
-	rules     []rule
-	nested    *structValidator
-	nestedPtr bool
-	nestedSl  reflect.Type // slice type when validating []struct
+	name        string
+	offset      uintptr
+	omitempty   bool
+	isZero      check
+	rules       []rule
+	nested      *structValidator
+	nestedPtr   bool
+	nestedSl    reflect.Type // slice type when validating []struct or []*struct
+	nestedSlPtr bool         // elements are pointers
 }
 
 type structValidator struct {
@@ -119,6 +120,13 @@ func (sv *structValidator) walk(t reflect.Type, base uintptr, seen map[reflect.T
 				return err
 			}
 			fr.nested, fr.nestedSl = n, ft
+		case ft.Kind() == reflect.Slice && ft.Elem().Kind() == reflect.Pointer &&
+			ft.Elem().Elem().Kind() == reflect.Struct && !isOpaqueStruct(ft.Elem().Elem()):
+			n, err := compileStruct(ft.Elem().Elem(), seen)
+			if err != nil {
+				return err
+			}
+			fr.nested, fr.nestedSl, fr.nestedSlPtr = n, ft, true
 		}
 		if len(fr.rules) > 0 || fr.nested != nil {
 			sv.fields = append(sv.fields, fr)
@@ -166,7 +174,15 @@ func (sv *structValidator) validate(p unsafe.Pointer, prefix string, errs []stri
 		case f.nestedSl != nil:
 			sl := reflect.NewAt(f.nestedSl, fp).Elem()
 			for j := 0; j < sl.Len(); j++ {
-				errs = f.nested.validate(sl.Index(j).Addr().UnsafePointer(), prefix+f.name+"."+strconv.Itoa(j)+".", errs)
+				var ep unsafe.Pointer
+				if f.nestedSlPtr {
+					if ep = sl.Index(j).UnsafePointer(); ep == nil {
+						continue
+					}
+				} else {
+					ep = sl.Index(j).Addr().UnsafePointer()
+				}
+				errs = f.nested.validate(ep, prefix+f.name+"."+strconv.Itoa(j)+".", errs)
 			}
 		default:
 			errs = f.nested.validate(fp, prefix+f.name+".", errs)

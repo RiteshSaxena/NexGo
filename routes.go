@@ -47,6 +47,8 @@ type routeConfig struct {
 	pipes        []any
 	meta         map[string]any
 	headers      [][2]string
+	bodyLimit    int64
+	bodyLimitSet bool
 }
 
 // RouteOption configures a single route.
@@ -92,6 +94,13 @@ func Meta(key string, value any) RouteOption {
 		}
 		c.meta[key] = value
 	}
+}
+
+// BodyLimit overrides the application's maximum request body size for this
+// route (see WithMaxBodySize). n <= 0 removes the limit. Larger bodies fail
+// with 413 when read.
+func BodyLimit(n int64) RouteOption {
+	return func(c *routeConfig) { c.bodyLimit, c.bodyLimitSet = n, true }
 }
 
 // Header sets a static response header.

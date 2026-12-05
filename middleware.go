@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -60,7 +61,9 @@ func RequestID() Middleware {
 
 // CORSOptions configures the CORS middleware.
 type CORSOptions struct {
-	Origins          []string // "*" allows any origin
+	// Origins allowed to make cross-origin requests. Empty or "*" allows any
+	// origin, which cannot be combined with AllowCredentials.
+	Origins          []string
 	Methods          []string
 	Headers          []string
 	ExposeHeaders    []string
@@ -69,9 +72,16 @@ type CORSOptions struct {
 }
 
 // CORS handles CORS headers and answers preflight requests.
+//
+// It panics if AllowCredentials is combined with a wildcard origin: echoing
+// any origin with credentials would let every website make authenticated
+// requests on a user's behalf. List the trusted origins explicitly instead.
 func CORS(o CORSOptions) Middleware {
 	if len(o.Origins) == 0 {
 		o.Origins = []string{"*"}
+	}
+	if o.AllowCredentials && slices.Contains(o.Origins, "*") {
+		panic("nexgo: CORS: AllowCredentials requires explicit Origins, not \"*\"")
 	}
 	if len(o.Methods) == 0 {
 		o.Methods = []string{"GET", "HEAD", "PUT", "PATCH", "POST", "DELETE"}
@@ -102,7 +112,7 @@ func CORS(o CORSOptions) Middleware {
 			if !any && !allowed[origin] {
 				return next(c)
 			}
-			if any && !o.AllowCredentials {
+			if any {
 				h.Set("Access-Control-Allow-Origin", "*")
 			} else {
 				h.Set("Access-Control-Allow-Origin", origin)

@@ -1,12 +1,17 @@
 package nexgo
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"sync"
 )
 
@@ -58,12 +63,74 @@ func (c *Ctx) Param(name string) string { return c.params.get(name) }
 // Query returns the first value of a query-string parameter.
 func (c *Ctx) Query(name string) string {
 	if c.query == nil {
-		if c.Request.URL.RawQuery == "" {
+		raw := c.Request.URL.RawQuery
+		if raw == "" {
 			return ""
+		}
+		// Fast path: without escapes ('%', '+') or ';' the raw string can be
+		// scanned in place, with no parsing and no allocations.
+		if !strings.ContainsAny(raw, "%+;") {
+			return scanQuery(raw, name)
 		}
 		c.query = c.Request.URL.Query()
 	}
 	return c.query.Get(name)
+}
+
+// scanQuery finds the first value for key in an unescaped raw query string.
+func scanQuery(raw, key string) string {
+	v, _, _ := nextQueryValue(raw, key)
+	return v
+}
+
+// queryAll returns every value for key. Like Query, it scans an unescaped raw
+// query in place instead of parsing it into a map; the only allocation is
+// the result, sized exactly.
+func (c *Ctx) queryAll(key string) []string {
+	if c.query == nil {
+		raw := c.Request.URL.RawQuery
+		if raw == "" {
+			return nil
+		}
+		if !strings.ContainsAny(raw, "%+;") {
+			n := 0 // count first so the result is allocated once
+			for rest, ok := raw, true; ; n++ {
+				if _, rest, ok = nextQueryValue(rest, key); !ok {
+					break
+				}
+			}
+			if n == 0 {
+				return nil
+			}
+			out := make([]string, n)
+			for i, rest := 0, raw; i < n; i++ {
+				out[i], rest, _ = nextQueryValue(rest, key)
+			}
+			return out
+		}
+		c.query = c.Request.URL.Query()
+	}
+	return c.query[key]
+}
+
+// nextQueryValue finds the next value for key in an unescaped raw query and
+// returns it with the remainder of the query after it.
+func nextQueryValue(raw, key string) (val, rest string, ok bool) {
+	for raw != "" {
+		var pair string
+		if i := strings.IndexByte(raw, '&'); i >= 0 {
+			pair, raw = raw[:i], raw[i+1:]
+		} else {
+			pair, raw = raw, ""
+		}
+		if pair == "" {
+			continue // net/url skips empty segments ("a=1&&b=2")
+		}
+		if k, v, _ := strings.Cut(pair, "="); k == key {
+			return v, raw, true
+		}
+	}
+	return "", "", false
 }
 
 // QueryValues returns all parsed query-string values.
@@ -130,14 +197,12 @@ func (c *Ctx) Written() bool { return c.rw.wroteHeader }
 // StatusCode returns the status written so far (0 if nothing written yet).
 func (c *Ctx) StatusCode() int { return c.rw.status }
 
-// Bind decodes the JSON request body into v.
+// Bind decodes the JSON request body into v. The route's body limit
+// (WithMaxBodySize / BodyLimit) applies.
 func (c *Ctx) Bind(v any) error {
 	body := c.Request.Body
 	if body == nil || body == http.NoBody {
 		return BadRequest("request body is required")
-	}
-	if c.app.maxBody > 0 {
-		body = http.MaxBytesReader(&c.rw, body, c.app.maxBody)
 	}
 	if err := c.app.codec.Decode(body, v); err != nil {
 		var tooBig *http.MaxBytesError
@@ -159,10 +224,17 @@ func (c *Ctx) JSON(status int, v any) error {
 		putBuf(buf)
 		return err
 	}
-	err := c.Blob(status, "application/json; charset=utf-8", buf.Bytes())
+	err := c.blob(status, jsonContentType, buf.Bytes())
 	putBuf(buf)
 	return err
 }
+
+// Shared, full-capacity header values: assigning them never allocates, and an
+// append by user code copies instead of mutating the shared array.
+var (
+	jsonContentType = []string{"application/json; charset=utf-8"}[:1:1]
+	textPlain       = []string{"text/plain; charset=utf-8"}[:1:1]
+)
 
 func putBuf(b *bytes.Buffer) {
 	if b.Cap() <= 64<<10 { // don't let one huge response pin memory
@@ -179,12 +251,21 @@ func (c *Ctx) Text(status int, s string) error {
 	return err
 }
 
-var textPlain = []string{"text/plain; charset=utf-8"}
-
 // Blob writes raw bytes with a content type.
 func (c *Ctx) Blob(status int, contentType string, b []byte) error {
+	return c.blob(status, []string{contentType}, b)
+}
+
+// chunkingThreshold matches net/http's buffer: smaller bodies get a
+// Content-Length automatically, larger ones would be sent chunked.
+const chunkingThreshold = 2048
+
+func (c *Ctx) blob(status int, contentType []string, b []byte) error {
 	h := c.rw.Header()
-	h.Set("Content-Type", contentType)
+	h["Content-Type"] = contentType
+	if len(b) > chunkingThreshold && h["Content-Length"] == nil {
+		h["Content-Length"] = []string{strconv.Itoa(len(b))}
+	}
 	c.rw.WriteHeader(status)
 	_, err := c.rw.Write(b)
 	return err
@@ -246,5 +327,42 @@ func (w *responseWriter) Flush() {
 	}
 }
 
-// Unwrap lets http.ResponseController reach the underlying writer (hijack, deadlines...).
+// Hijack lets WebSocket and other connection-upgrading libraries take over
+// the connection.
+func (w *responseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hj, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, fmt.Errorf("nexgo: response writer cannot hijack: %w", http.ErrNotSupported)
+	}
+	conn, rw, err := hj.Hijack()
+	if err == nil {
+		w.wroteHeader = true // the connection is no longer NexGo's to write to
+		if w.status == 0 {
+			w.status = http.StatusSwitchingProtocols
+		}
+	}
+	return conn, rw, err
+}
+
+// ReadFrom keeps net/http's sendfile/splice fast path for io.Copy and
+// http.ServeContent.
+func (w *responseWriter) ReadFrom(r io.Reader) (int64, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	var n int64
+	var err error
+	if rf, ok := w.ResponseWriter.(io.ReaderFrom); ok {
+		n, err = rf.ReadFrom(r)
+	} else {
+		n, err = io.Copy(writerOnly{w.ResponseWriter}, r)
+	}
+	w.size += n
+	return n, err
+}
+
+// writerOnly hides ReadFrom so io.Copy doesn't recurse.
+type writerOnly struct{ io.Writer }
+
+// Unwrap lets http.ResponseController reach the underlying writer (deadlines, ...).
 func (w *responseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

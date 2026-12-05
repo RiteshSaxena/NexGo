@@ -2,6 +2,8 @@ package nexgo
 
 import (
 	"net/http"
+	"slices"
+	"sync/atomic"
 )
 
 // HandlerFunc is the raw handler shape. Most routes use Handle / Respond
@@ -85,45 +87,78 @@ type Responder interface {
 // FromHTTP adapts standard net/http middleware (func(http.Handler) http.Handler)
 // so the whole Go ecosystem works. Native Middleware is faster: this adapter
 // allocates per request.
+//
+// The wrapped handler runs with its own Ctx. Middleware that keeps the handler
+// running after it has responded, such as http.TimeoutHandler, therefore never
+// shares a Ctx with the next request: an abandoned Ctx is simply not pooled.
 func FromHTTP(mw func(http.Handler) http.Handler) Middleware {
 	return func(next HandlerFunc) HandlerFunc {
 		return func(c *Ctx) error {
-			orig := c.rw.ResponseWriter
-			var err error
-			called := false
+			const (
+				notCalled = iota
+				running
+				finished
+				abandoned
+			)
+			var (
+				state atomic.Int32
+				inner *Ctx
+				err   error
+			)
+			// The handler may start after this middleware has returned and c
+			// has been reused, so it must only touch this snapshot, never c.
+			app, ps, rt, locals := c.app, c.params, c.route, slices.Clone(c.locals)
+			tr := &tracker{ResponseWriter: c.rw.ResponseWriter}
 			h := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				called = true
-				c.Request = r
-				c.rw.ResponseWriter = w
-				err = next(c)
+				if !state.CompareAndSwap(notCalled, running) {
+					return // too late: the caller already gave up on us
+				}
+				ic := app.pool.Get().(*Ctx)
+				ic.reset(w, r)
+				ic.params, ic.route = ps, rt
+				ic.locals = append(ic.locals, locals...)
+				e := next(ic)
+				inner, err = ic, e // published to the caller by the CompareAndSwap below
+				// If this fails the caller abandoned us: ic stays with this
+				// goroutine and is garbage-collected instead of pooled.
+				state.CompareAndSwap(running, finished)
 			}))
-			h.ServeHTTP(&tracker{ResponseWriter: orig, rw: &c.rw}, c.Request)
-			c.rw.ResponseWriter = orig
-			if !called && !c.rw.wroteHeader {
+			h.ServeHTTP(tr, c.Request)
+
+			// What the middleware wrote to the real response.
+			if tr.wrote && !c.rw.wroteHeader {
+				c.rw.status, c.rw.wroteHeader = tr.status, true
+			}
+			if state.CompareAndSwap(notCalled, abandoned) || state.CompareAndSwap(running, abandoned) {
+				// Either the middleware answered without calling next, or the
+				// handler goroutine outlived it.
 				return nil
 			}
+			c.locals = append(c.locals[:0], inner.locals...)
+			c.app.release(inner)
 			return err
 		}
 	}
 }
 
-// tracker marks the Ctx's writer as written when net/http middleware writes
-// to the response directly (e.g. rejects a request without calling next).
+// tracker records whether net/http middleware wrote to the real response
+// (e.g. rejected a request without calling next).
 type tracker struct {
 	http.ResponseWriter
-	rw *responseWriter
+	wrote  bool
+	status int
 }
 
 func (t *tracker) WriteHeader(code int) {
-	if !t.rw.wroteHeader {
-		t.rw.status, t.rw.wroteHeader = code, true
+	if !t.wrote {
+		t.status, t.wrote = code, true
 	}
 	t.ResponseWriter.WriteHeader(code)
 }
 
 func (t *tracker) Write(b []byte) (int, error) {
-	if !t.rw.wroteHeader {
-		t.rw.status, t.rw.wroteHeader = http.StatusOK, true
+	if !t.wrote {
+		t.status, t.wrote = http.StatusOK, true
 	}
 	return t.ResponseWriter.Write(b)
 }

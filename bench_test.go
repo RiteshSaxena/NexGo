@@ -118,3 +118,43 @@ func BenchmarkRouter_Find(b *testing.B) {
 }
 
 func (w *nopWriter) WriteString(s string) (int, error) { return len(s), nil }
+
+type benchQuery struct {
+	Page  int      `query:"page" validate:"min=1"`
+	Limit *int     `query:"limit"`
+	Tags  []string `query:"tag"`
+	Token string   `header:"X-Token"`
+}
+
+func BenchmarkNexgo_QueryBind(b *testing.B) {
+	ctrl := ctrlFunc(func(r *Router) {
+		r.Get("/items", Handle(func(c *Ctx, in benchQuery) (*benchUser, error) {
+			return &benchUser{ID: in.Page, Name: "ada"}, nil
+		}), Header("Cache-Control", "no-store"))
+	})
+	app := mustApp(b, Module(ModuleOptions{Controllers: []any{func() ctrlFunc { return ctrl }}}))
+	req := httptest.NewRequest("GET", "/items?page=3&limit=20&tag=a&tag=b", nil)
+	req.Header.Set("X-Token", "t")
+	run(b, app, req, "")
+}
+
+// A wide routing level (300 siblings) exercises the static child index.
+func BenchmarkRouter_FindWide(b *testing.B) {
+	var rt router
+	for i := 0; i < 300; i++ {
+		rt.add("GET", "/svc"+strings.Repeat("x", i%7)+string(rune('a'+i%26))+strings.Repeat("y", i/26)+"/v1/:id", &route{})
+	}
+	path := "/svc" + strings.Repeat("x", 299%7) + string(rune('a'+299%26)) + strings.Repeat("y", 299/26) + "/v1/42"
+	var ps params
+	b.ReportAllocs()
+	for b.Loop() {
+		ps.n = 0
+		if rt.find("GET", path, &ps) == nil {
+			b.Fatal("no match")
+		}
+	}
+}
+
+func BenchmarkNexgo_NotFound(b *testing.B) {
+	run(b, benchApp(b), httptest.NewRequest("GET", "/api/nope/nothing", nil), "")
+}

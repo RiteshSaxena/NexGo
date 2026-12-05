@@ -21,8 +21,13 @@ import (
 //		Limit int    `query:"limit" default:"20" validate:"max=100"`
 //		OrgID string `param:"orgId"`
 //		Auth  string `header:"Authorization"`
+//		Since *time.Time `query:"since"` // pointer: nil when absent
+//		IDs   []int  `query:"id"`        // repeated keys: ?id=1&id=2
 //		Name  string `json:"name"` // any field without param/query/header comes from the JSON body
 //	}
+//
+// Fields with a source tag are only ever filled from that source: a JSON body
+// cannot set them.
 
 const (
 	srcParam = iota
@@ -31,13 +36,15 @@ const (
 )
 
 type fieldBinder struct {
-	src    uint8
-	name   string
-	def    string
-	offset uintptr
-	set    func(p unsafe.Pointer, s string) error
-	multi  bool // []string from query
-	kind   string
+	src      uint8
+	name     string
+	def      string
+	offset   uintptr
+	typ      reflect.Type
+	set      func(p unsafe.Pointer, s string) error
+	multi    bool                                        // []string from repeated query keys
+	multiSet func(p unsafe.Pointer, vals []string) error // other slices from repeated query keys
+	kind     string
 }
 
 type binder struct {
@@ -77,9 +84,21 @@ func (b *binder) walk(t reflect.Type, base uintptr) error {
 			}
 			continue
 		}
-		fb := fieldBinder{src: src, name: name, def: f.Tag.Get("default"), offset: base + f.Offset, kind: f.Type.String()}
-		if src == srcQuery && f.Type.Kind() == reflect.Slice && f.Type.Elem().Kind() == reflect.String {
-			fb.multi = true
+		fb := fieldBinder{src: src, name: name, def: f.Tag.Get("default"), offset: base + f.Offset, typ: f.Type, kind: f.Type.String()}
+		if f.Type.Kind() == reflect.Pointer {
+			fb.kind = f.Type.Elem().String() // "must be a valid int", not "*int"
+		}
+		if src == srcQuery && f.Type.Kind() == reflect.Slice {
+			et := f.Type.Elem()
+			if et.Kind() == reflect.String && !reflect.PointerTo(et).Implements(textUnmarshaler) {
+				fb.multi = true
+			} else {
+				ms, err := sliceSetter(f.Type)
+				if err != nil {
+					return fmt.Errorf("nexgo: field %s.%s: %w", t, f.Name, err)
+				}
+				fb.multiSet, fb.kind = ms, et.String()
+			}
 		} else {
 			set, err := setterFor(f.Type)
 			if err != nil {
@@ -112,7 +131,47 @@ func orName(tag, name string) string {
 	return tag
 }
 
+// sliceSetter parses each repeated query value into a new slice of t.
+func sliceSetter(t reflect.Type) (func(unsafe.Pointer, []string) error, error) {
+	et := t.Elem()
+	es, err := setterFor(et)
+	if err != nil {
+		return nil, err
+	}
+	size := et.Size()
+	return func(p unsafe.Pointer, vals []string) error {
+		sl := reflect.MakeSlice(t, len(vals), len(vals))
+		base := sl.UnsafePointer()
+		for i, v := range vals {
+			if err := es(unsafe.Add(base, uintptr(i)*size), v); err != nil {
+				return err
+			}
+		}
+		reflect.NewAt(t, p).Elem().Set(sl)
+		return nil
+	}, nil
+}
+
 func setterFor(t reflect.Type) (func(unsafe.Pointer, string) error, error) {
+	if t.Kind() == reflect.Pointer {
+		// Optional value: allocated only when the request provides it.
+		et := t.Elem()
+		if et.Kind() == reflect.Pointer {
+			return nil, fmt.Errorf("unsupported type %s for param/query/header binding", t)
+		}
+		es, err := setterFor(et)
+		if err != nil {
+			return nil, err
+		}
+		return func(p unsafe.Pointer, s string) error {
+			v := reflect.New(et)
+			if err := es(v.UnsafePointer(), s); err != nil {
+				return err
+			}
+			*(*unsafe.Pointer)(p) = v.UnsafePointer()
+			return nil
+		}, nil
+	}
 	if reflect.PointerTo(t).Implements(textUnmarshaler) {
 		return func(p unsafe.Pointer, s string) error {
 			return reflect.NewAt(t, p).Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(s))
@@ -188,6 +247,7 @@ func setterFor(t reflect.Type) (func(unsafe.Pointer, string) error, error) {
 }
 
 func (b *binder) bind(c *Ctx, dst any, p unsafe.Pointer) error {
+	decoded := false
 	if b.hasBody && hasBody(c.Request) {
 		ct := c.Request.Header.Get("Content-Type")
 		if ct != "" && !isJSON(ct) {
@@ -196,17 +256,30 @@ func (b *binder) bind(c *Ctx, dst any, p unsafe.Pointer) error {
 		if err := c.Bind(dst); err != nil {
 			return err
 		}
+		decoded = true
 	}
 	for i := range b.fields {
 		f := &b.fields[i]
+		fp := unsafe.Add(p, f.offset)
+		if decoded {
+			// The decoder fills the whole struct; source-tagged fields must
+			// only come from their source, so discard anything it put there.
+			reflect.NewAt(f.typ, fp).Elem().SetZero()
+		}
 		var s string
 		switch f.src {
 		case srcParam:
 			s = c.params.get(f.name)
 		case srcQuery:
-			if f.multi {
-				if vals := c.QueryValues()[f.name]; len(vals) > 0 {
-					*(*[]string)(unsafe.Add(p, f.offset)) = vals
+			if f.multi || f.multiSet != nil {
+				vals := c.queryAll(f.name)
+				if len(vals) == 0 {
+					continue
+				}
+				if f.multi {
+					*(*[]string)(fp) = vals
+				} else if err := f.multiSet(fp, vals); err != nil {
+					return BadRequest(fmt.Sprintf("each value in %s must be a valid %s", f.name, f.kind)).WithCause(err)
 				}
 				continue
 			}
@@ -220,7 +293,7 @@ func (b *binder) bind(c *Ctx, dst any, p unsafe.Pointer) error {
 				continue
 			}
 		}
-		if err := f.set(unsafe.Add(p, f.offset), s); err != nil {
+		if err := f.set(fp, s); err != nil {
 			return BadRequest(fmt.Sprintf("%s must be a valid %s", f.name, f.kind)).WithCause(err)
 		}
 	}

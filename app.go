@@ -2,6 +2,7 @@ package nexgo
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -30,7 +31,11 @@ type JSONCodec interface {
 
 type stdJSON struct{}
 
-func (stdJSON) Encode(w io.Writer, v any) error { return json.MarshalWrite(w, v) }
+// Responses often echo request data (paths, query values) that may not be
+// valid UTF-8. Replace bad bytes with U+FFFD rather than failing the response.
+var encodeOpts = jsontext.AllowInvalidUTF8(true)
+
+func (stdJSON) Encode(w io.Writer, v any) error { return json.MarshalWrite(w, v, encodeOpts) }
 func (stdJSON) Decode(r io.Reader, v any) error { return json.UnmarshalRead(r, v) }
 
 // App is a NexGo application. It implements
@@ -54,19 +59,35 @@ type App struct {
 	serverOpts      []func(*http.Server)
 	quietRoutes     bool
 
-	enhancerCache map[enhancerKey]any
-	filters       []ExceptionFilter // resolved global filters
-	handler       HandlerFunc
-	pool          sync.Pool
+	// Resolved once during Init.
+	guards       []Guard
+	interceptors []Interceptor
+	pipes        []Pipe
+	filters      []ExceptionFilter
+	groups       map[*Router]*resolvedGroup
+	handler      HandlerFunc
+	pool         sync.Pool
 
-	initOnce sync.Once
-	initErr  error
-	ready    atomic.Bool
+	initOnce    sync.Once
+	initErr     error
+	initStarted atomic.Bool
+	ready       atomic.Bool
 
-	mu         sync.Mutex
-	server     *http.Server
-	shutdownMu sync.Once
-	routes     []RouteInfo
+	mu          sync.Mutex
+	server      *http.Server
+	shutdownMu  sync.Once
+	shutdownErr error
+	closed      chan struct{}
+	routes      []RouteInfo
+}
+
+// resolvedGroup holds a controller's or group's enhancers, resolved once and
+// shared by all of its routes.
+type resolvedGroup struct {
+	guards       []Guard
+	interceptors []Interceptor
+	pipes        []Pipe
+	filters      []ExceptionFilter
 }
 
 // RouteInfo describes a registered route.
@@ -85,7 +106,8 @@ func WithLogger(l *slog.Logger) Option { return func(a *App) { a.logger = l } }
 // WithJSONCodec replaces the JSON encoder/decoder.
 func WithJSONCodec(c JSONCodec) Option { return func(a *App) { a.codec = c } }
 
-// WithMaxBodySize limits JSON request bodies (default 4 MiB; <= 0 disables).
+// WithMaxBodySize limits request bodies for every route (default 4 MiB;
+// <= 0 disables). Override it per route with BodyLimit.
 func WithMaxBodySize(n int64) Option { return func(a *App) { a.maxBody = n } }
 
 // WithoutValidation turns off `validate` struct-tag checks.
@@ -124,7 +146,8 @@ func Create(root *ModuleDef, opts ...Option) (*App, error) {
 		maxBody:         4 << 20,
 		validate:        true,
 		shutdownTimeout: 10 * time.Second,
-		enhancerCache:   map[enhancerKey]any{},
+		groups:          map[*Router]*resolvedGroup{},
+		closed:          make(chan struct{}),
 	}
 	for _, o := range opts {
 		o(a)
@@ -133,19 +156,29 @@ func Create(root *ModuleDef, opts ...Option) (*App, error) {
 	a.c.builtins[reflect.TypeFor[*slog.Logger]()] = reflect.ValueOf(a.logger)
 
 	rootInst, err := a.c.build(root)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		a.root = rootInst
+		err = runOnModuleInit(a.c.instances)
 	}
-	a.root = rootInst
+	if err != nil {
+		// Release whatever was already built (open pools, files, goroutines).
+		ctx, cancel := context.WithTimeout(context.Background(), a.shutdownTimeout)
+		defer cancel()
+		return nil, errors.Join(err, a.shutdown(ctx, ""))
+	}
+	return a, nil
+}
+
+func runOnModuleInit(insts []any) error {
 	ctx := context.Background()
-	for _, inst := range a.c.instances {
+	for _, inst := range insts {
 		if h, ok := inst.(OnModuleInit); ok {
 			if err := h.OnModuleInit(ctx); err != nil {
-				return nil, fmt.Errorf("nexgo: OnModuleInit of %T: %w", inst, err)
+				return fmt.Errorf("nexgo: OnModuleInit of %T: %w", inst, err)
 			}
 		}
 	}
-	return a, nil
+	return nil
 }
 
 // Get returns the provider registered for T.
@@ -167,30 +200,60 @@ func MustGet[T any](a *App) T {
 	return v
 }
 
+// The setters below configure the application. They must be called before
+// Init (which Listen, Serve and the first request trigger); calling them later
+// panics, because the routes are already compiled.
+
 // SetGlobalPrefix prefixes every route, e.g. "/api/v1".
-func (a *App) SetGlobalPrefix(p string) *App { a.globalPrefix = p; return a }
+func (a *App) SetGlobalPrefix(p string) *App {
+	a.mustConfigure("SetGlobalPrefix")
+	a.globalPrefix = p
+	return a
+}
 
 // Use adds global middleware. It runs for every request, including 404s
 // (so CORS preflights and request logging work everywhere).
-func (a *App) Use(mw ...Middleware) *App { a.globalMW = append(a.globalMW, mw...); return a }
+func (a *App) Use(mw ...Middleware) *App {
+	a.mustConfigure("Use")
+	a.globalMW = append(a.globalMW, mw...)
+	return a
+}
 
-// UseGlobalGuards adds guards to every route (instances or DI constructors).
-func (a *App) UseGlobalGuards(g ...any) *App { a.globalGuards = append(a.globalGuards, g...); return a }
+// UseGlobalGuards adds guards to every route (instances or DI constructors
+// resolved in the root module).
+func (a *App) UseGlobalGuards(g ...any) *App {
+	a.mustConfigure("UseGlobalGuards")
+	a.globalGuards = append(a.globalGuards, g...)
+	return a
+}
 
 // UseGlobalInterceptors adds interceptors to every route.
 func (a *App) UseGlobalInterceptors(i ...any) *App {
+	a.mustConfigure("UseGlobalInterceptors")
 	a.globalIcpts = append(a.globalIcpts, i...)
 	return a
 }
 
 // UseGlobalFilters adds exception filters to every route.
 func (a *App) UseGlobalFilters(f ...any) *App {
+	a.mustConfigure("UseGlobalFilters")
 	a.globalFilters = append(a.globalFilters, f...)
 	return a
 }
 
 // UseGlobalPipes adds pipes to every typed route.
-func (a *App) UseGlobalPipes(p ...any) *App { a.globalPipes = append(a.globalPipes, p...); return a }
+func (a *App) UseGlobalPipes(p ...any) *App {
+	a.mustConfigure("UseGlobalPipes")
+	a.globalPipes = append(a.globalPipes, p...)
+	return a
+}
+
+func (a *App) mustConfigure(method string) {
+	if a.initStarted.Load() {
+		panic("nexgo: " + method + " called after the application was initialized; " +
+			"configure the app before Init, Listen, Serve or the first request")
+	}
+}
 
 // Logger returns the application logger.
 func (a *App) Logger() *slog.Logger { return a.logger }
@@ -202,6 +265,7 @@ func (a *App) Routes() []RouteInfo { return a.routes }
 // ServeHTTP call it automatically; call it yourself to surface errors early.
 func (a *App) Init() error {
 	a.initOnce.Do(func() {
+		a.initStarted.Store(true)
 		a.initErr = a.init()
 		if a.initErr == nil {
 			a.ready.Store(true)
@@ -211,11 +275,21 @@ func (a *App) Init() error {
 }
 
 func (a *App) init() error {
-	filters, err := resolveAll[ExceptionFilter](a, a.root, a.globalFilters, "filter")
-	if err != nil {
+	before := len(a.c.instances)
+	// Global enhancers resolve once, in the root module's scope.
+	var err error
+	if a.guards, err = resolveAll[Guard](a, a.root, a.globalGuards, "global guard"); err != nil {
 		return err
 	}
-	a.filters = filters
+	if a.interceptors, err = resolveAll[Interceptor](a, a.root, a.globalIcpts, "global interceptor"); err != nil {
+		return err
+	}
+	if a.pipes, err = resolveAll[Pipe](a, a.root, a.globalPipes, "global pipe"); err != nil {
+		return err
+	}
+	if a.filters, err = resolveAll[ExceptionFilter](a, a.root, a.globalFilters, "global filter"); err != nil {
+		return err
+	}
 	for _, m := range a.c.ordered {
 		for _, ctrl := range m.controllers {
 			if err := a.mountController(m, ctrl); err != nil {
@@ -224,6 +298,11 @@ func (a *App) init() error {
 		}
 	}
 	a.handler = compose(a.globalMW, a.dispatch)
+	// Enhancers built from constructors during Init missed Create's
+	// OnModuleInit pass; give them theirs before bootstrap.
+	if err := runOnModuleInit(a.c.instances[before:]); err != nil {
+		return err
+	}
 	ctx := context.Background()
 	for _, inst := range a.c.instances {
 		if h, ok := inst.(OnApplicationBootstrap); ok {
@@ -252,46 +331,39 @@ func (a *App) compileRoute(m *moduleInst, ctrlName string, rd *routeDef) error {
 	chain := rd.group.chain()
 	path := joinPath(a.globalPrefix, rd.group.fullPrefix(), rd.path)
 
+	// Order: global -> controller -> nested groups -> route. Filters run in
+	// the opposite order (most specific first).
 	var mws []Middleware
-	guardsRaw := append([]any{}, a.globalGuards...)
-	icptRaw := append([]any{}, a.globalIcpts...)
-	pipesRaw := append([]any{}, a.globalPipes...)
-	var filtersRaw []any // most specific first
+	guards := append([]Guard{}, a.guards...)
+	icpts := append([]Interceptor{}, a.interceptors...)
+	pipes := append([]Pipe{}, a.pipes...)
+	var filters []ExceptionFilter
 	meta := map[string]any{}
 	for _, g := range chain {
+		rg, err := a.resolveGroup(m, g)
+		if err != nil {
+			return err
+		}
 		mws = append(mws, g.middleware...)
-		guardsRaw = append(guardsRaw, g.guards...)
-		icptRaw = append(icptRaw, g.interceptors...)
-		pipesRaw = append(pipesRaw, g.pipes...)
-		filtersRaw = append(append([]any{}, g.filters...), filtersRaw...)
+		guards = append(guards, rg.guards...)
+		icpts = append(icpts, rg.interceptors...)
+		pipes = append(pipes, rg.pipes...)
+		filters = append(append([]ExceptionFilter{}, rg.filters...), filters...)
 		for k, v := range g.meta {
 			meta[k] = v
 		}
 	}
+	rg, err := resolveSet(a, m, rd.cfg.guards, rd.cfg.interceptors, rd.cfg.pipes, rd.cfg.filters)
+	if err != nil {
+		return err
+	}
 	mws = append(mws, rd.cfg.middleware...)
-	guardsRaw = append(guardsRaw, rd.cfg.guards...)
-	icptRaw = append(icptRaw, rd.cfg.interceptors...)
-	pipesRaw = append(pipesRaw, rd.cfg.pipes...)
-	filtersRaw = append(append([]any{}, rd.cfg.filters...), filtersRaw...)
+	guards = append(guards, rg.guards...)
+	icpts = append(icpts, rg.interceptors...)
+	pipes = append(pipes, rg.pipes...)
+	filters = append(append([]ExceptionFilter{}, rg.filters...), filters...)
 	for k, v := range rd.cfg.meta {
 		meta[k] = v
-	}
-
-	guards, err := resolveAll[Guard](a, m, guardsRaw, "guard")
-	if err != nil {
-		return err
-	}
-	icpts, err := resolveAll[Interceptor](a, m, icptRaw, "interceptor")
-	if err != nil {
-		return err
-	}
-	pipes, err := resolveAll[Pipe](a, m, pipesRaw, "pipe")
-	if err != nil {
-		return err
-	}
-	routeFilters, err := resolveAll[ExceptionFilter](a, m, filtersRaw, "filter")
-	if err != nil {
-		return err
 	}
 
 	core, err := buildEndpoint(rd.handler, &buildCtx{pipes: pipes, validate: a.validate})
@@ -311,10 +383,22 @@ func (a *App) compileRoute(m *moduleInst, ctrlName string, rd *routeDef) error {
 			status = http.StatusCreated
 		}
 	}
-	headers := rd.cfg.headers
+	// Static headers are canonicalized once; each value is a shared,
+	// full-capacity slice, so assigning it never allocates.
+	type staticHeader struct {
+		key  string
+		vals []string
+	}
+	headers := make([]staticHeader, len(rd.cfg.headers))
+	for i, kv := range rd.cfg.headers {
+		headers[i] = staticHeader{http.CanonicalHeaderKey(kv[0]), []string{kv[1]}[:1:1]}
+	}
 	h := func(c *Ctx) error {
-		for _, kv := range headers {
-			c.rw.Header().Set(kv[0], kv[1])
+		if len(headers) > 0 {
+			hdr := c.rw.Header()
+			for _, sh := range headers {
+				hdr[sh.key] = sh.vals
+			}
 		}
 		for _, g := range guards {
 			ok, err := g.CanActivate(c)
@@ -332,11 +416,16 @@ func (a *App) compileRoute(m *moduleInst, ctrlName string, rd *routeDef) error {
 		return writeResult(c, res, status)
 	}
 
+	maxBody := a.maxBody
+	if rd.cfg.bodyLimitSet {
+		maxBody = rd.cfg.bodyLimit
+	}
 	rt := &route{
 		path:    path,
 		meta:    meta,
 		handle:  compose(mws, h),
-		filters: append(routeFilters, a.filters...),
+		filters: append(filters, a.filters...),
+		maxBody: maxBody,
 	}
 	methods := []string{rd.method}
 	if rd.method == "ALL" {
@@ -359,6 +448,39 @@ type route struct {
 	meta    map[string]any
 	handle  HandlerFunc
 	filters []ExceptionFilter
+	maxBody int64
+}
+
+// resolveGroup resolves a controller's or group's enhancers once; every route
+// in it shares the same instances.
+func (a *App) resolveGroup(m *moduleInst, g *Router) (*resolvedGroup, error) {
+	if rg, ok := a.groups[g]; ok {
+		return rg, nil
+	}
+	rg, err := resolveSet(a, m, g.guards, g.interceptors, g.pipes, g.filters)
+	if err != nil {
+		return nil, err
+	}
+	a.groups[g] = rg
+	return rg, nil
+}
+
+func resolveSet(a *App, m *moduleInst, guards, icpts, pipes, filters []any) (*resolvedGroup, error) {
+	var rg resolvedGroup
+	var err error
+	if rg.guards, err = resolveAll[Guard](a, m, guards, "guard"); err != nil {
+		return nil, err
+	}
+	if rg.interceptors, err = resolveAll[Interceptor](a, m, icpts, "interceptor"); err != nil {
+		return nil, err
+	}
+	if rg.pipes, err = resolveAll[Pipe](a, m, pipes, "pipe"); err != nil {
+		return nil, err
+	}
+	if rg.filters, err = resolveAll[ExceptionFilter](a, m, filters, "filter"); err != nil {
+		return nil, err
+	}
+	return &rg, nil
 }
 
 func compose(mws []Middleware, h HandlerFunc) HandlerFunc {
@@ -368,16 +490,13 @@ func compose(mws []Middleware, h HandlerFunc) HandlerFunc {
 	return h
 }
 
-type enhancerKey struct {
-	m  *moduleInst
-	fn uintptr
-}
-
 // resolveAll turns enhancer declarations into instances. Each entry may be an
 // instance implementing T, a plain func with T's method signature, or a
 // constructor whose dependencies are injected from module m. A constructor
-// that is also registered as a provider resolves to that same singleton;
-// otherwise it is built once per module and cached.
+// whose type is also registered as a provider resolves to that singleton;
+// otherwise it is called once per declaration. (Declarations are resolved
+// once per controller, group or route, never per request, and never cached by
+// function pointer: closures from one factory share a code pointer.)
 func resolveAll[T any](a *App, m *moduleInst, raw []any, kind string) ([]T, error) {
 	out := make([]T, 0, len(raw))
 	for i, item := range raw {
@@ -426,12 +545,6 @@ func resolveOne[T any](a *App, m *moduleInst, item any, kind string) (T, error) 
 			return v, nil
 		}
 	}
-	key := enhancerKey{m, rv.Pointer()}
-	if cached, ok := a.enhancerCache[key]; ok {
-		if v, ok := cached.(T); ok {
-			return v, nil
-		}
-	}
 	built, err := a.c.invoke(m, item, kind)
 	if err != nil {
 		return zero, err
@@ -440,7 +553,6 @@ func resolveOne[T any](a *App, m *moduleInst, item any, kind string) (T, error) 
 	if !ok {
 		return zero, fmt.Errorf("%s does not implement %s", built.Type(), reflect.TypeFor[T]())
 	}
-	a.enhancerCache[key] = v
 	a.c.track(v)
 	return v, nil
 }
@@ -457,20 +569,21 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c := a.pool.Get().(*Ctx)
 	c.reset(w, r)
 	a.serve(c)
+	a.release(c)
+}
+
+func (a *App) release(c *Ctx) {
 	c.Request = nil
 	c.rw.ResponseWriter = nil
 	a.pool.Put(c)
 }
 
 func (a *App) serve(c *Ctx) {
+	// Panics inside a route are recovered in runRoute (so route filters see
+	// them); this catches panics in global middleware.
 	defer func() {
 		if rec := recover(); rec != nil {
-			if rec == http.ErrAbortHandler {
-				panic(rec)
-			}
-			a.logger.Error("panic recovered", "panic", rec, "method", c.Request.Method, "path", c.Request.URL.Path,
-				"stack", string(debug.Stack()))
-			a.handleError(c, a.filters, fmt.Errorf("panic: %v", rec))
+			a.handleError(c, a.filters, a.recovered(c, rec))
 		}
 	}()
 	if err := a.handler(c); err != nil {
@@ -478,17 +591,54 @@ func (a *App) serve(c *Ctx) {
 	}
 }
 
+func (a *App) recovered(c *Ctx, rec any) error {
+	if rec == http.ErrAbortHandler {
+		panic(rec) // let net/http abort the connection
+	}
+	a.logger.Error("panic recovered", "panic", rec, "method", c.Request.Method, "path", c.Request.URL.Path,
+		"stack", string(debug.Stack()))
+	return fmt.Errorf("panic: %v", rec)
+}
+
+func (a *App) runRoute(c *Ctx, rt *route) (err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			err = a.recovered(c, rec)
+		}
+	}()
+	return rt.handle(c)
+}
+
 func (a *App) dispatch(c *Ctx) error {
-	rt := a.router.find(c.Request.Method, c.Request.URL.Path, &c.params)
+	r := c.Request
+	// Route on the escaped path when it differs (e.g. %2F inside a param),
+	// so an encoded slash stays within its segment.
+	path, escaped := r.URL.Path, false
+	if r.URL.RawPath != "" {
+		path, escaped = r.URL.RawPath, true
+	}
+	c.params.escaped = escaped
+	rt := a.router.find(r.Method, path, &c.params)
 	if rt == nil {
-		if allow := a.router.allowed(c.Request.URL.Path); len(allow) > 0 {
+		if allow := a.router.allowed(path, escaped); len(allow) > 0 {
 			c.SetHeader("Allow", strings.Join(allow, ", "))
+			if r.Method == http.MethodOptions {
+				return c.NoContent(http.StatusNoContent)
+			}
 			return NewHTTPError(http.StatusMethodNotAllowed, "")
 		}
-		return NotFound("Cannot " + c.Request.Method + " " + c.Request.URL.Path)
+		return NotFound("Cannot " + r.Method + " " + r.URL.Path)
+	}
+	if escaped {
+		c.params.unescape()
 	}
 	c.route = rt
-	if err := rt.handle(c); err != nil {
+	if rt.maxBody > 0 && hasBody(r) {
+		// Pass the underlying writer so net/http can close the connection
+		// after an oversized body.
+		r.Body = http.MaxBytesReader(c.rw.ResponseWriter, r.Body, rt.maxBody)
+	}
+	if err := a.runRoute(c, rt); err != nil {
 		a.handleError(c, rt.filters, err)
 	}
 	return nil
@@ -508,15 +658,24 @@ func (a *App) handleError(c *Ctx, filters []ExceptionFilter, err error) {
 func (a *App) defaultFilter(c *Ctx, err error) {
 	var he *HTTPError
 	if !errors.As(err, &he) {
-		a.logger.Error("unhandled error", "err", err, "method", c.Request.Method, "path", c.Request.URL.Path)
-		he = InternalServerError("Internal server error")
+		if tooBig := (*http.MaxBytesError)(nil); errors.As(err, &tooBig) {
+			he = NewHTTPError(http.StatusRequestEntityTooLarge, "") // a raw handler hit the body limit
+		} else {
+			a.logger.Error("unhandled error", "err", err, "method", c.Request.Method, "path", c.Request.URL.Path)
+			he = InternalServerError("Internal server error")
+		}
 	} else if he.Status >= 500 {
 		a.logger.Error("server error", "err", err, "method", c.Request.Method, "path", c.Request.URL.Path)
 	}
 	if c.rw.wroteHeader {
 		return // too late to change the response
 	}
-	_ = c.JSON(he.Status, errorBody{StatusCode: he.Status, Message: he.Message, Error: http.StatusText(he.Status)})
+	text := http.StatusText(he.Status)
+	if err := c.JSON(he.Status, errorBody{StatusCode: he.Status, Message: he.Message, Error: text}); err != nil {
+		// The codec could not encode the message; never drop the response.
+		a.logger.Error("encoding error response", "err", err)
+		_ = c.blob(he.Status, jsonContentType, fmt.Appendf(nil, `{"statusCode":%d,"message":%q,"error":%q}`, he.Status, text, text))
+	}
 }
 
 // Listen starts the HTTP server and blocks until SIGINT/SIGTERM or a server
@@ -532,7 +691,9 @@ func (a *App) Listen(addr string) error {
 // Serve is Listen on an existing listener.
 func (a *App) Serve(ln net.Listener) error {
 	if err := a.Init(); err != nil {
-		return err
+		ctx, cancel := context.WithTimeout(context.Background(), a.shutdownTimeout)
+		defer cancel()
+		return errors.Join(err, a.shutdown(ctx, ""))
 	}
 	srv := &http.Server{
 		Handler:           a,
@@ -557,9 +718,14 @@ func (a *App) Serve(ln net.Listener) error {
 	select {
 	case err := <-errCh:
 		if errors.Is(err, http.ErrServerClosed) {
-			return nil
+			// Close was called elsewhere: wait for its hooks to finish.
+			<-a.closed
+			return a.shutdownErr
 		}
-		return err
+		// The server failed: still run the shutdown hooks.
+		ctx, cancel := context.WithTimeout(context.Background(), a.shutdownTimeout)
+		defer cancel()
+		return errors.Join(err, a.shutdown(ctx, ""))
 	case sig := <-sigCh:
 		a.logger.Info("shutdown signal received", "signal", sig.String())
 		ctx, cancel := context.WithTimeout(context.Background(), a.shutdownTimeout)
@@ -568,13 +734,16 @@ func (a *App) Serve(ln net.Listener) error {
 	}
 }
 
-// Close shuts the application down (server first if running), running
-// OnModuleDestroy, BeforeApplicationShutdown and OnApplicationShutdown hooks.
+// Close shuts the application down, running OnModuleDestroy and
+// BeforeApplicationShutdown hooks, stopping the server if it is running, then
+// running OnApplicationShutdown hooks. It is safe to call more than once and
+// from any goroutine; every call returns once shutdown has finished.
 func (a *App) Close(ctx context.Context) error { return a.shutdown(ctx, "") }
 
 func (a *App) shutdown(ctx context.Context, signal string) error {
-	var errs []error
 	a.shutdownMu.Do(func() {
+		defer close(a.closed)
+		var errs []error
 		insts := a.c.instances
 		reverse := func(fn func(any)) {
 			for i := len(insts) - 1; i >= 0; i-- {
@@ -602,6 +771,7 @@ func (a *App) shutdown(ctx context.Context, signal string) error {
 				errs = append(errs, h.OnApplicationShutdown(ctx, signal))
 			}
 		})
+		a.shutdownErr = errors.Join(errs...)
 	})
-	return errors.Join(errs...)
+	return a.shutdownErr
 }

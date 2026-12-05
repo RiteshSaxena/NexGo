@@ -12,12 +12,14 @@ the same work by hand.
 
 | Benchmark | ns/op | B/op | allocs/op |
 |---|---:|---:|---:|
-| NexGo static route | 80 | 0 | 0 |
-| `net/http` ServeMux static route | 154 | 20 | 2 |
-| NexGo `:id` param → typed input → JSON | 351 | 72 | 4 |
-| `net/http` ServeMux `{id}` → JSON | 363 | 56 | 3 |
-| NexGo JSON body → bind → validate → JSON | 744 | 200 | 7 |
-| Router lookup (4 segments, 2 params) | 48 | 0 | 0 |
+| NexGo static route | 82 | 0 | 0 |
+| `net/http` ServeMux static route | 139 | 20 | 2 |
+| NexGo `:id` param → typed input → JSON | 332 | 56 | 3 |
+| `net/http` ServeMux `{id}` → JSON | 358 | 56 | 3 |
+| NexGo JSON body → bind → validate → JSON | 700 | 184 | 6 |
+| NexGo query + header binding (`*int`, `[]string`) → JSON | 593 | 128 | 4 |
+| Router lookup (4 segments, 2 params) | 52 | 0 | 0 |
+| Router lookup, 300 sibling routes | 34 | 0 | 0 |
 
 Go 1.27, Apple Silicon. Reproduce with:
 
@@ -41,7 +43,9 @@ chain of closures during `Init`. Executing a layer is one function call.
 
 **The router doesn't allocate.** Routes live in a segment trie. Matching
 walks the path in place, and parameters are stored in a fixed-size array
-inside the request context.
+inside the request context. A level with many static siblings (hundreds of
+`/v1/<resource>` routes, say) is indexed by a map, so lookups stay flat as
+the API grows.
 
 **Contexts are pooled.** `*nexgo.Ctx`, including its parameter storage and
 request-scoped values, is reused across requests through a `sync.Pool`.
@@ -51,8 +55,17 @@ struct is analysed once into a list of field offsets and converters or
 checks. At request time, values are written into the struct's memory and
 checked directly, with no reflection and no allocations for scalar fields.
 
+**Query strings aren't parsed into maps.** When the raw query has no escape
+sequences, `c.Query` and query binding scan it in place. Only escaped
+queries are parsed with `net/url`.
+
+**Static headers are prepared at startup.** `nexgo.Header` values are
+canonicalized once, and common values such as the JSON `Content-Type` are
+shared rather than allocated per response.
+
 **JSON uses `encoding/json/v2`** with pooled buffers, and the codec can be
-replaced.
+replaced. Responses larger than 2 KiB are sent with a `Content-Length`
+instead of chunked encoding.
 
 **It's still `net/http`.** No custom HTTP parser, so HTTP/2, TLS, timeouts
 and the standard middleware ecosystem behave exactly as Go developers expect.
@@ -62,6 +75,7 @@ and the standard middleware ecosystem behave exactly as Go developers expect.
 For a typed JSON route, the few allocations per request are:
 
 - the input struct, when it is decoded from a body (the decoder needs a pointer to it),
+- optional (`*int`) and slice (`[]string`) inputs, which need their own memory,
 - the handler's result being stored as an `any` until it is serialized,
 - the JSON encoder's own internals.
 

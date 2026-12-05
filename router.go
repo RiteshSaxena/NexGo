@@ -3,6 +3,7 @@ package nexgo
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -11,9 +12,10 @@ import (
 const maxParams = 16
 
 type params struct {
-	keys [maxParams]string
-	vals [maxParams]string
-	n    int
+	keys    [maxParams]string
+	vals    [maxParams]string
+	n       int
+	escaped bool // matched against the escaped path; values need unescaping
 }
 
 func (p *params) get(name string) string {
@@ -25,17 +27,34 @@ func (p *params) get(name string) string {
 	return ""
 }
 
+// unescape decodes param values matched against an escaped path. It only
+// allocates for values that actually contain escapes.
+func (p *params) unescape() {
+	for i := 0; i < p.n; i++ {
+		if strings.IndexByte(p.vals[i], '%') >= 0 {
+			if v, err := url.PathUnescape(p.vals[i]); err == nil {
+				p.vals[i] = v
+			}
+		}
+	}
+}
+
 // Segment trie. Lookup walks the path one segment at a time with no
 // allocations; static segments beat :params, which beat *wildcards, with
 // backtracking so `/users/me` and `/users/:id` coexist.
 type node struct {
-	segment  string
-	static   []*node
-	param    *node
-	wildcard *node
-	name     string // param / wildcard name
-	route    *route
+	segment   string
+	static    []*node
+	staticIdx map[string]*node // built when a node has many static children
+	param     *node
+	wildcard  *node
+	name      string // param / wildcard name
+	route     *route
 }
+
+// staticIndexMin is the fan-out above which static children are looked up
+// through a map instead of a linear scan.
+const staticIndexMin = 8
 
 const (
 	mGet = iota
@@ -115,16 +134,19 @@ func (rt *router) add(method, path string, r *route) error {
 			n = n.wildcard
 			nParams++
 		default:
-			var child *node
-			for _, c := range n.static {
-				if c.segment == seg {
-					child = c
-					break
-				}
-			}
+			child := n.findStatic(seg)
 			if child == nil {
 				child = &node{segment: seg}
 				n.static = append(n.static, child)
+				if len(n.static) > staticIndexMin {
+					if n.staticIdx == nil {
+						n.staticIdx = make(map[string]*node, len(n.static))
+						for _, c := range n.static {
+							n.staticIdx[c.segment] = c
+						}
+					}
+					n.staticIdx[seg] = child
+				}
 			}
 			n = child
 		}
@@ -136,6 +158,18 @@ func (rt *router) add(method, path string, r *route) error {
 		return fmt.Errorf("nexgo: duplicate route %s %s", method, path)
 	}
 	n.route = r
+	return nil
+}
+
+func (n *node) findStatic(seg string) *node {
+	if n.staticIdx != nil {
+		return n.staticIdx[seg]
+	}
+	for _, c := range n.static {
+		if c.segment == seg {
+			return c
+		}
+	}
 	return nil
 }
 
@@ -151,22 +185,22 @@ func (rt *router) find(method, path string, ps *params) *route {
 	if mi < 0 {
 		return nil
 	}
-	root := rt.trees[mi]
-	if root == nil {
-		if mi == mHead { // HEAD falls back to GET, like net/http
-			return rt.find(http.MethodGet, path, ps)
-		}
-		return nil
-	}
 	if len(path) > 0 && path[0] == '/' {
 		path = path[1:]
 	}
-	if r := root.match(path, ps); r != nil {
-		return r
-	}
-	if mi == mHead {
+	if root := rt.trees[mi]; root != nil {
+		if r := root.match(path, ps); r != nil {
+			return r
+		}
 		ps.n = 0
-		return rt.find(http.MethodGet, "/"+path, ps)
+	}
+	if mi == mHead { // HEAD falls back to GET, like net/http
+		if root := rt.trees[mGet]; root != nil {
+			if r := root.match(path, ps); r != nil {
+				return r
+			}
+			ps.n = 0
+		}
 	}
 	return nil
 }
@@ -185,12 +219,16 @@ func (n *node) match(path string, ps *params) *route {
 		return nil
 	}
 	seg, rest := cutSegment(path)
-	for _, c := range n.static {
-		if c.segment == seg {
-			if r := c.match(rest, ps); r != nil {
-				return r
-			}
-			break
+	key := seg
+	if ps.escaped && strings.IndexByte(seg, '%') >= 0 {
+		// Static segments are registered unescaped.
+		if u, err := url.PathUnescape(seg); err == nil {
+			key = u
+		}
+	}
+	if c := n.findStatic(key); c != nil {
+		if r := c.match(rest, ps); r != nil {
+			return r
 		}
 	}
 	if n.param != nil && seg != "" {
@@ -210,19 +248,33 @@ func (n *node) match(path string, ps *params) *route {
 	return nil
 }
 
-// allowed lists methods that would match path; used for 405 responses.
-func (rt *router) allowed(path string) []string {
+// allowed lists methods that would match path, for 405 responses and
+// automatic OPTIONS replies. HEAD is included wherever GET is, and OPTIONS
+// whenever anything matches.
+func (rt *router) allowed(path string, escaped bool) []string {
 	var out []string
-	var ps params
+	ps := params{escaped: escaped}
+	p := strings.TrimPrefix(path, "/")
+	hasGet, hasHead := false, false
 	for i, root := range rt.trees {
 		if root == nil {
 			continue
 		}
 		ps.n = 0
-		p := strings.TrimPrefix(path, "/")
 		if root.match(p, &ps) != nil {
 			out = append(out, methodNames[i])
+			hasGet = hasGet || i == mGet
+			hasHead = hasHead || i == mHead
 		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	if hasGet && !hasHead {
+		out = append(out, http.MethodHead)
+	}
+	if rt.trees[mOptions] == nil || rt.trees[mOptions].match(p, &params{escaped: escaped}) == nil {
+		out = append(out, http.MethodOptions)
 	}
 	return out
 }

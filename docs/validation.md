@@ -27,7 +27,7 @@ r.Get("/orgs/:orgId/orders", nexgo.Handle(c.list))
 | Tag | Source | Notes |
 |---|---|---|
 | `param:"name"` | path parameter `:name` | |
-| `query:"name"` | query string | `[]string` fields collect repeated keys |
+| `query:"name"` | query string | slice fields collect repeated keys (`?id=1&id=2`) |
 | `header:"Name"` | request header | |
 | `default:"value"` | used when the source value is missing or empty | works with `param`, `query` and `header` |
 | *(no source tag)* | JSON body | uses the field's `json` tag; `json:"-"` fields are skipped |
@@ -42,6 +42,21 @@ A value that can't be converted is rejected with `400`:
 ```json
 {"statusCode":400,"message":"id must be a valid int","error":"Bad Request"}
 ```
+
+**Optional values.** A pointer to any of those types (`*int`, `*time.Time`)
+stays `nil` when the value is missing, so "not sent" and "sent as zero" can
+be told apart:
+
+```go
+type SearchInput struct {
+	Limit *int       `query:"limit"` // nil unless ?limit=... was sent
+	Since *time.Time `query:"since"`
+}
+```
+
+**Repeated values.** `query` fields can be slices of any of those types
+(`[]string`, `[]int`, `[]uuid.UUID`). A value that can't be converted fails
+with `each value in id must be a valid int`.
 
 Embedded structs without a `json` tag are flattened, so common fields can be shared:
 
@@ -70,11 +85,11 @@ type UpdateUserInput struct {
 }
 ```
 
-- The body is decoded first. Then `param`, `query` and `header` fields are filled, so a client can't override a path parameter through the body.
+- The body is decoded first. Then every `param`, `query` and `header` field is reset and filled from its own source, so the body can never set them, even when the path, query or header is absent.
 - A request with no body skips decoding. Use `required` to insist on fields.
 - `Content-Type` must be `application/json`, a `+json` type, or absent. Anything else gets `415 Unsupported Media Type`.
 - Malformed JSON gets `400` with `"invalid JSON body"`.
-- Bodies over 4 MiB get `413`. Change the limit with `nexgo.WithMaxBodySize(n)`.
+- Bodies over 4 MiB get `413`. Change the limit for the app with `nexgo.WithMaxBodySize(n)`, or for one route with `nexgo.BodyLimit(n)`.
 - JSON keys must match the `json` names exactly (matching is case-sensitive). Unknown keys are ignored.
 
 ## Validation rules
@@ -108,7 +123,7 @@ type CreateUserDto struct {
 
 - String lengths count Unicode characters, not bytes.
 - A misspelled rule, or a rule on a type it doesn't support, is a startup error, never a silent no-op.
-- Nested structs, pointers to structs and slices of structs are validated recursively. `time.Time` and other `TextUnmarshaler` types are treated as single values.
+- Nested structs, pointers to structs, and slices of structs or of struct pointers are validated recursively. `nil` elements are skipped (use `required` on the slice to insist on elements). `time.Time` and other `TextUnmarshaler` types are treated as single values.
 
 ## Validation errors
 

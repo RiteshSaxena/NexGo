@@ -119,12 +119,14 @@ Apple Silicon (`go test -bench . -benchmem`):
 
 | Benchmark | ns/op | B/op | allocs/op |
 |---|---:|---:|---:|
-| NexGo static route | 80 | 0 | 0 |
-| `net/http` ServeMux static route | 154 | 20 | 2 |
-| NexGo `:id` param → typed input → JSON | 351 | 72 | 4 |
-| `net/http` ServeMux `{id}` → JSON | 363 | 56 | 3 |
-| NexGo JSON body → bind → validate → JSON | 744 | 200 | 7 |
-| Router lookup (4 segments, 2 params) | 48 | 0 | 0 |
+| NexGo static route | 82 | 0 | 0 |
+| `net/http` ServeMux static route | 139 | 20 | 2 |
+| NexGo `:id` param → typed input → JSON | 332 | 56 | 3 |
+| `net/http` ServeMux `{id}` → JSON | 358 | 56 | 3 |
+| NexGo JSON body → bind → validate → JSON | 700 | 184 | 6 |
+| NexGo query + header binding (`*int`, `[]string`) → JSON | 593 | 128 | 4 |
+| Router lookup (4 segments, 2 params) | 52 | 0 | 0 |
+| Router lookup, 300 sibling routes | 34 | 0 | 0 |
 
 [docs/performance.md](docs/performance.md) explains where the speed comes from and how to keep it.
 
