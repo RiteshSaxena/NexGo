@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.2.0 (2026-12-05)
+
 ### Breaking changes
 
 - `CORS` panics when `AllowCredentials` is set without an explicit `Origins`
@@ -16,19 +18,21 @@
 - Misconfigured inputs are startup errors instead of silent request-time
   failures: a `default` that doesn't convert to the field's type or breaks
   the field's own `validate` rules, an embedded pointer to a struct with
-  source tags, a
-  `param` tag naming no parameter of the route path, and `param`/`query`/
-  `header` tags inside a non-embedded nested struct. Config fields with an
-  invalid `default`, or one that breaks their rules, make `LoadConfig`
-  return an error naming the field.
+  source tags, a `param` tag naming no parameter of the route path, and
+  `param`/`query`/`header` tags inside a non-embedded nested struct. Config
+  fields with an invalid `default`, or one that breaks their rules, make
+  `LoadConfig` return an error naming the field. Each error names the field
+  and how to fix it.
 - `Serve` and `Listen` after `Close` return `http.ErrServerClosed` instead
   of serving an app whose shutdown hooks have already run.
 - More misconfigurations fail at startup instead of being ignored: a
   `param`, `query`, `header`, `validate` or `env` tag on an unexported
   field; a config section held by pointer, slice, array or map
-  (`DB *DBConfig`, `Servers []Section`) or in an unexported field; and two imports (or two global modules) exporting
-  different providers for the same type, which used to resolve silently by
-  import order.
+  (`DB *DBConfig`, `Servers []Section`) or in an unexported field; and two
+  imports (or two global modules) exporting different providers for the
+  same type, which used to resolve silently by import order. Calling
+  `nexgo.ConfigModule` inline in two modules hits the last one: create it
+  once and store it in a variable.
 - `Close(ctx)` returns when `ctx` is done even if a lifecycle hook is still
   running, with an error wrapping `ctx.Err()`. The first call's `ctx`
   bounds the shutdown and closes the server when it ends; a later call's
