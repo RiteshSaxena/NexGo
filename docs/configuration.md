@@ -63,9 +63,9 @@ cfg, err := nexgo.LoadConfig[Config]()
 | Tag | |
 |---|---|
 | `env:"NAME"` | The variable to read. Fields without `env` are left alone. |
-| `default:"value"` | Used when the variable is unset or empty. A default that doesn't convert to the field's type is a programming error: `LoadConfig` returns it before reading anything. |
+| `default:"value"` | Used when the variable is unset or empty. A default that doesn't convert to the field's type, or that breaks the field's own `validate` rules, is a programming error: `LoadConfig` returns it before reading anything. |
 | `validate:"..."` | Any [validation rule](validation.md#validation-rules). |
-| `envPrefix:"DB_"` | On a nested struct field: prefixes its fields' names. |
+| `envPrefix:"DB_"` | On a nested struct field: prefixes its fields' names. Embedded structs are read too, whether their type is exported or not. |
 
 Supported types are the same as for query parameters: strings, booleans,
 numbers, `time.Duration` (`"5s"`, `"1h30m"`), any `encoding.TextUnmarshaler`
@@ -77,7 +77,7 @@ unset), and slices of these, written as a comma-separated list.
 | Option | |
 |---|---|
 | `nexgo.EnvPrefix("APP_")` | Prefixes every name: `env:"PORT"` reads `APP_PORT`. |
-| `nexgo.EnvFiles(".env", ...)` | Also reads `KEY=VALUE` files. The real environment wins over files, and earlier files win over later ones. Missing files are skipped. `#` comment lines, `export `, single or double quotes and trailing comments (`KEY=value # note`; a `#` needs whitespace before it, and is kept inside quotes) are supported. |
+| `nexgo.EnvFiles(".env", ...)` | Also reads `KEY=VALUE` files. The real environment wins over files, and earlier files win over later ones. Missing files are skipped. `#` comment lines, `export `, single or double quotes and trailing comments (`KEY=value # note`, and `KEY= # note` is empty; a `#` needs whitespace before it, and is kept inside quotes) are supported. |
 | `nexgo.ConfigLookup(fn)` | Replaces `os.LookupEnv`, to read from another store. |
 
 ## In tests

@@ -40,6 +40,7 @@ const (
 type fieldBinder struct {
 	src      uint8
 	name     string
+	header   string // canonical form of name, for srcHeader
 	def      string
 	offset   uintptr
 	typ      reflect.Type
@@ -74,17 +75,22 @@ func compileBinder(t reflect.Type) (*binder, error) {
 func (b *binder) walk(t reflect.Type, base uintptr) error {
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
+		src, name, ok := sourceTag(f)
+		if !ok && inlinedStruct(f) {
+			if err := b.walk(f.Type, base+f.Offset); err != nil {
+				return err
+			}
+			continue
+		}
+		if !ok && f.Anonymous && f.Type.Kind() == reflect.Pointer {
+			if inner := nestedStruct(f.Type); inner != nil && hasSourceTags(inner, map[reflect.Type]bool{}) {
+				return fmt.Errorf("nexgo: field %s.%s: embedded pointer to a struct with query/param/header tags; embed the struct by value", t, f.Name)
+			}
+		}
 		if !f.IsExported() {
 			continue
 		}
-		src, name, ok := sourceTag(f)
 		if !ok {
-			if f.Anonymous && f.Type.Kind() == reflect.Struct && f.Tag.Get("json") == "" {
-				if err := b.walk(f.Type, base+f.Offset); err != nil {
-					return err
-				}
-				continue
-			}
 			if f.Tag.Get("json") == "-" {
 				continue
 			}
@@ -97,6 +103,9 @@ func (b *binder) walk(t reflect.Type, base uintptr) error {
 		fb := fieldBinder{src: src, name: name, def: f.Tag.Get("default"), offset: base + f.Offset, typ: f.Type, kind: f.Type.String()}
 		if f.Type.Kind() == reflect.Pointer {
 			fb.kind = f.Type.Elem().String() // "must be a valid int", not "*int"
+		}
+		if src == srcHeader {
+			fb.header = http.CanonicalHeaderKey(name) // so a lowercase tag doesn't allocate per request
 		}
 		if src == srcQuery && f.Type.Kind() == reflect.Slice {
 			et := f.Type.Elem()
@@ -189,20 +198,24 @@ func paramNames(t reflect.Type) [][2]string {
 	var out [][2]string
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
-		if !f.IsExported() {
-			continue
-		}
-		if src, name, ok := sourceTag(f); ok {
-			if src == srcParam {
-				out = append(out, [2]string{f.Name, name})
-			}
-			continue
-		}
-		if f.Anonymous && f.Type.Kind() == reflect.Struct && f.Tag.Get("json") == "" {
+		src, name, ok := sourceTag(f)
+		if !ok && inlinedStruct(f) {
 			out = append(out, paramNames(f.Type)...)
+			continue
+		}
+		if ok && src == srcParam && f.IsExported() {
+			out = append(out, [2]string{f.Name, name})
 		}
 	}
 	return out
+}
+
+// inlinedStruct reports an embedded struct whose fields are promoted into the
+// outer struct: a non-pointer struct without a json name. Its type may be
+// unexported; encoding/json inlines it either way, so the binder, validator,
+// config loader and OpenAPI generator must too.
+func inlinedStruct(f reflect.StructField) bool {
+	return f.Anonymous && f.Type.Kind() == reflect.Struct && f.Tag.Get("json") == ""
 }
 
 func sourceTag(f reflect.StructField) (uint8, string, bool) {
@@ -392,7 +405,9 @@ func (b *binder) bind(c *Ctx, dst any, p unsafe.Pointer) error {
 			}
 			s = c.Query(f.name)
 		case srcHeader:
-			s = c.Request.Header.Get(f.name)
+			if v := c.Request.Header[f.header]; len(v) > 0 {
+				s = v[0]
+			}
 		}
 		if s == "" {
 			s = f.def

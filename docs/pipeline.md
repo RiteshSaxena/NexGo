@@ -174,7 +174,8 @@ the wrapped handler, so the `net/http` middleware sees the real status and
 body. Middleware registered outside the `FromHTTP` layer still sees the
 matched route, params, status and response size, but not the error value.
 `http.Flusher`, `http.Hijacker` and `io.ReaderFrom` pass through, so
-server-sent events and WebSockets work behind it.
+server-sent events and WebSockets work behind it. After a hijack,
+`c.StatusCode()` reports `101`, with or without `FromHTTP`.
 
 The adapter allocates a little per request. Prefer native middleware on hot paths.
 

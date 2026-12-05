@@ -114,12 +114,12 @@ func FuzzQueryScan(f *testing.F) {
 
 // .env values: never panic, and plain values come back unchanged.
 func FuzzEnvValue(f *testing.F) {
-	for _, s := range []string{`plain`, `a # c`, `"q # k" # c`, `'x'`, `"open`, `a#b`, `""`, `'`} {
+	for _, s := range []string{`plain`, `a # c`, `"q # k" # c`, `'x'`, `"open`, `a#b`, `""`, `'`, ` # c`, `#c`} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, v string) {
 		got, err := envValue(v)
-		if err == nil && !strings.ContainsAny(v, `#"'`) && got != v {
+		if err == nil && !strings.ContainsAny(v, `#"'`) && got != strings.TrimSpace(v) {
 			t.Fatalf("envValue(%q) = %q", v, got)
 		}
 	})

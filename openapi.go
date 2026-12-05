@@ -548,19 +548,21 @@ func (g *schemaGen) response(status int, t reflect.Type, noBody bool) *oaRespons
 	if noBody || t == nil || status == http.StatusNoContent || status == http.StatusNotModified {
 		return r
 	}
-	for t.Kind() == reflect.Pointer {
-		t = t.Elem()
+	base := t
+	for base.Kind() == reflect.Pointer {
+		base = base.Elem()
 	}
 	switch {
-	case t.Implements(reflect.TypeFor[Responder]()) || reflect.PointerTo(t).Implements(reflect.TypeFor[Responder]()):
+	case base.Implements(reflect.TypeFor[Responder]()) || reflect.PointerTo(base).Implements(reflect.TypeFor[Responder]()):
 		return r // writes itself; the shape is unknown
-	// Only the exact types: a named string or byte slice is sent as JSON.
+	// Only the exact types: a named string or byte slice, or a pointer to
+	// either, is sent as JSON.
 	case t == reflect.TypeFor[string]():
 		r.Content = map[string]oaMediaType{"text/plain": {Schema: &Schema{Type: "string"}}}
 	case t == reflect.TypeFor[[]byte]():
 		r.Content = map[string]oaMediaType{"application/octet-stream": {Schema: &Schema{Type: "string", Format: "binary"}}}
 	default:
-		r.Content = map[string]oaMediaType{"application/json": {Schema: g.schema(t)}}
+		r.Content = map[string]oaMediaType{"application/json": {Schema: g.schema(base)}}
 	}
 	return r
 }
@@ -806,14 +808,14 @@ func (g *schemaGen) bodyRequired(t reflect.Type) bool {
 func walkBodyFields(t reflect.Type, fn func(reflect.StructField)) {
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
-		if _, _, bound := sourceTag(f); bound || !f.IsExported() {
-			continue
-		}
-		if f.Anonymous && f.Type.Kind() == reflect.Struct && f.Tag.Get("json") == "" {
+		_, _, bound := sourceTag(f)
+		if !bound && inlinedStruct(f) {
 			walkBodyFields(f.Type, fn)
 			continue
 		}
-		fn(f)
+		if !bound && f.IsExported() {
+			fn(f)
+		}
 	}
 }
 
@@ -821,14 +823,12 @@ func walkBodyFields(t reflect.Type, fn func(reflect.StructField)) {
 func (g *schemaGen) params(t reflect.Type, op *oaOperation, seen map[string]bool) {
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
-		if !f.IsExported() {
+		src, name, ok := sourceTag(f)
+		if !ok && inlinedStruct(f) {
+			g.params(f.Type, op, seen)
 			continue
 		}
-		src, name, ok := sourceTag(f)
-		if !ok {
-			if f.Anonymous && f.Type.Kind() == reflect.Struct && f.Tag.Get("json") == "" {
-				g.params(f.Type, op, seen)
-			}
+		if !ok || !f.IsExported() {
 			continue
 		}
 		in := [...]string{srcParam: "path", srcQuery: "query", srcHeader: "header"}[src]

@@ -143,17 +143,14 @@ type configField struct {
 func walkConfig(t reflect.Type, base uintptr, prefix string, out *[]configField) error {
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
-		if !f.IsExported() {
+		name, tagged := f.Tag.Lookup("env")
+		if !tagged && f.Type.Kind() == reflect.Struct && !isOpaqueStruct(f.Type) && (f.IsExported() || f.Anonymous) {
+			if err := walkConfig(f.Type, base+f.Offset, prefix+f.Tag.Get("envPrefix"), out); err != nil {
+				return err
+			}
 			continue
 		}
-		name, tagged := f.Tag.Lookup("env")
-		if !tagged {
-			ft := f.Type
-			if ft.Kind() == reflect.Struct && !isOpaqueStruct(ft) {
-				if err := walkConfig(ft, base+f.Offset, prefix+f.Tag.Get("envPrefix"), out); err != nil {
-					return err
-				}
-			}
+		if !tagged || !f.IsExported() {
 			continue
 		}
 		if name == "" || name == "-" {
@@ -186,11 +183,14 @@ func walkConfig(t reflect.Type, base uintptr, prefix string, out *[]configField)
 		if err != nil {
 			return fmt.Errorf("nexgo: config field %s.%s: %w", t, f.Name, err)
 		}
+		var def unsafe.Pointer
 		if cf.def != "" { // a bad default is a bug in the program, not in the environment
-			if err := cf.set(reflect.New(f.Type).UnsafePointer(), cf.def); err != nil {
+			def = reflect.New(f.Type).UnsafePointer()
+			if err := cf.set(def, cf.def); err != nil {
 				return fmt.Errorf("nexgo: config field %s.%s: default %q for %s is not a valid %s", t, f.Name, cf.def, cf.name, cf.kind)
 			}
 		}
+		var broken string // first rule the default fails
 		if tag := f.Tag.Get("validate"); tag != "" && tag != "-" {
 			for _, part := range strings.Split(tag, ",") {
 				switch part = strings.TrimSpace(part); part {
@@ -202,9 +202,15 @@ func walkConfig(t reflect.Type, base uintptr, prefix string, out *[]configField)
 					if err != nil {
 						return fmt.Errorf("nexgo: config field %s.%s: %w", t, f.Name, err)
 					}
+					if def != nil && !r.check(def) && broken == "" {
+						broken = part
+					}
 					cf.rules = append(cf.rules, r)
 				}
 			}
+		}
+		if broken != "" && !(cf.omitempty && cf.isZero(def)) {
+			return fmt.Errorf("nexgo: config field %s.%s: %w", t, f.Name, defaultBreaksRule(cf.def, broken))
 		}
 		*out = append(*out, cf)
 	}
@@ -264,7 +270,7 @@ func readEnvFile(path string) (map[string]string, error) {
 		if !ok || k == "" {
 			return nil, fmt.Errorf("nexgo: %s:%d: expected KEY=VALUE", path, n)
 		}
-		v, err := envValue(strings.TrimSpace(v))
+		v, err := envValue(v)
 		if err != nil {
 			return nil, fmt.Errorf("nexgo: %s:%d: %s: %w", path, n, k, err)
 		}
@@ -273,8 +279,14 @@ func readEnvFile(path string) (map[string]string, error) {
 	return vals, sc.Err()
 }
 
-// envValue strips quotes and trailing comments from a .env value.
-func envValue(v string) (string, error) {
+// envValue strips surrounding whitespace, quotes and trailing comments from
+// the text after "KEY=". A # starts a comment when whitespace comes before
+// it, including the whitespace right after the "=" ("KEY= # note" is empty).
+func envValue(raw string) (string, error) {
+	if lead := strings.TrimLeft(raw, " \t"); len(lead) < len(raw) && strings.HasPrefix(lead, "#") {
+		return "", nil
+	}
+	v := strings.TrimSpace(raw)
 	if v != "" && (v[0] == '"' || v[0] == '\'') {
 		end := strings.IndexByte(v[1:], v[0])
 		if end < 0 {

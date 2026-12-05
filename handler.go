@@ -69,7 +69,7 @@ func (e typedEndpoint[Req, Res]) build(b *buildCtx) (CallHandler, error) {
 			return nil, err
 		}
 		if sv != nil {
-			if errs := sv.validate(p, "", nil); len(errs) > 0 {
+			if errs := sv.validate(p, nil); len(errs) > 0 {
 				return nil, NewHTTPError(http.StatusBadRequest, errs)
 			}
 		}

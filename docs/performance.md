@@ -54,6 +54,10 @@ request-scoped values, is reused across requests through a `sync.Pool`.
 struct is analysed once into a list of field offsets and converters or
 checks. At request time, values are written into the struct's memory and
 checked directly, with no reflection and no allocations for scalar fields.
+Validating nested structs and slices of them allocates nothing when the
+input is valid; field paths for messages (`items.3.qty`) are built only when
+a rule fails. Header names are canonicalised at startup, so a tag written as
+`header:"x-request-id"` is as fast as `header:"X-Request-Id"`.
 
 **Query strings aren't parsed into maps.** When the raw query has no escape
 sequences, `c.Query` and query binding scan it in place. Only escaped

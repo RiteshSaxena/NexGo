@@ -36,7 +36,9 @@ An empty tag value uses the Go field name: `param:""` on `ID` reads `:ID`.
 
 These are checked when the app starts, and `Init` fails naming the field:
 
-- a `default` that doesn't convert to the field's type
+- a `default` that doesn't convert to the field's type, or that breaks the
+  field's own rules (`default:"0" validate:"min=1"`). With `omitempty`, a
+  zero default is fine.
 - a `param` name that isn't a parameter of the route path (`param:"*"`
   reads a `*` wildcard)
 - `param`, `query` or `header` tags inside a nested struct field. They only
@@ -67,7 +69,10 @@ type SearchInput struct {
 (`[]string`, `[]int`, `[]uuid.UUID`). A value that can't be converted fails
 with `each value in id must be a valid int`.
 
-Embedded structs without a `json` tag are flattened, so common fields can be shared:
+Embedded structs without a `json` tag are flattened, so common fields can be
+shared. This holds whether the embedded type is exported or not, matching
+how `encoding/json` treats the body. Embed by value: an embedded pointer
+can't carry `param`, `query` or `header` fields.
 
 ```go
 type Pagination struct {

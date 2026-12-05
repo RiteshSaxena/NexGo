@@ -48,7 +48,7 @@ NexGo documents:
 | `oneof=a b` | `enum` |
 | `default:"20"` | `default` |
 | `doc:"..."` | `description` |
-| the result type | the success response schema. `string` is `text/plain`, `[]byte` is `application/octet-stream`. |
+| the result type | the success response schema. `string` is `text/plain`, `[]byte` is `application/octet-stream`. Named string types and pointers (`*string`) are sent and documented as JSON. |
 | the success status | `201` for POST, `200` otherwise, or `HTTPCode` |
 | a typed input | a `400` response with the error schema |
 | any guard | a `403` response |

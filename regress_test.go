@@ -9,12 +9,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 // Regression tests for bugs found in v0.1.0.
@@ -661,5 +663,281 @@ func TestOpenAPIRoutesUseGlobalGuards(t *testing.T) {
 	req.Header.Set("X-Key", "k")
 	if rec := serveReq(app, req); rec.Code != 200 {
 		t.Fatalf("guarded docs with key: %d", rec.Code)
+	}
+}
+
+// --- Embedded structs of unexported types are walked like exported ones:
+// their query fields bind, their rules run, their config fields load.
+
+type embPaging struct {
+	Page int `query:"page" default:"1" validate:"max=100"`
+}
+
+type embAudit struct {
+	Reason string `json:"reason" validate:"required,min=5"`
+}
+
+type embCfg struct {
+	Port int `env:"PORT" default:"3000"`
+}
+
+func TestUnexportedEmbeddedStructs(t *testing.T) {
+	ctrl := ctrlFunc(func(r *Router) {
+		r.Get("/list", Handle(func(c *Ctx, in struct{ embPaging }) (string, error) {
+			return strconv.Itoa(in.Page), nil
+		}))
+		r.Post("/notes", Handle(func(c *Ctx, in struct {
+			embAudit
+			Name string `json:"name" validate:"required"`
+		}) (string, error) {
+			return in.Name + ":" + in.Reason, nil
+		}))
+	})
+	app := mustApp(t, Module(ModuleOptions{Controllers: []any{func() ctrlFunc { return ctrl }}}))
+	for _, tc := range []struct {
+		method, path, body string
+		code               int
+		want               string
+	}{
+		{"GET", "/list", "", 200, "1"},
+		{"GET", "/list?page=7", "", 200, "7"},
+		{"GET", "/list?page=700", "", 400, "page must not be greater than 100"},
+		{"POST", "/notes", `{"name":"a"}`, 400, "reason should not be empty"},
+		{"POST", "/notes", `{"name":"a","reason":"x"}`, 400, "reason must be longer than or equal to 5"},
+		{"POST", "/notes", `{"name":"a","reason":"because"}`, 201, "a:because"},
+	} {
+		code, body := call(t, app, tc.method, tc.path, tc.body)
+		if code != tc.code || !strings.Contains(body, tc.want) {
+			t.Errorf("%s %s %s: %d %s, want %d containing %q", tc.method, tc.path, tc.body, code, body, tc.code, tc.want)
+		}
+	}
+	spec, err := app.OpenAPI()
+	if err != nil || !strings.Contains(string(spec), `"name":"page"`) {
+		t.Errorf("query param from unexported embed not documented: %v", err)
+	}
+
+	ptrCtrl := ctrlFunc(func(r *Router) {
+		r.Get("/p", Handle(func(c *Ctx, in struct{ *embPaging }) (string, error) { return "", nil }))
+	})
+	if err := mustApp(t, Module(ModuleOptions{Controllers: []any{func() ctrlFunc { return ptrCtrl }}})).Init(); err == nil ||
+		!strings.Contains(err.Error(), "embed the struct by value") {
+		t.Errorf("embedded pointer with query tags: %v", err)
+	}
+
+	cfg, err := LoadConfig[struct{ embCfg }](ConfigLookup(func(string) (string, bool) { return "", false }))
+	if err != nil || cfg.Port != 3000 {
+		t.Fatalf("config default: %+v %v", cfg, err)
+	}
+	cfg, err = LoadConfig[struct{ embCfg }](ConfigLookup(func(string) (string, bool) { return "8080", true }))
+	if err != nil || cfg.Port != 8080 {
+		t.Fatalf("config env: %+v %v", cfg, err)
+	}
+}
+
+// --- Serve after Close refuses to start instead of serving a torn-down app.
+
+func TestServeAfterCloseReturnsServerClosed(t *testing.T) {
+	ctrl := ctrlFunc(func(r *Router) { r.Get("/x", func(c *Ctx) error { return c.Text(200, "alive") }) })
+	app := mustApp(t, Module(ModuleOptions{Controllers: []any{func() ctrlFunc { return ctrl }}}))
+	if err := app.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- app.Serve(ln) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, http.ErrServerClosed) {
+			t.Fatalf("Serve after Close = %v, want http.ErrServerClosed", err)
+		}
+	case <-time.After(2 * time.Second):
+		ln.Close()
+		t.Fatal("Serve after Close is serving")
+	}
+	if _, err := net.Dial("tcp", ln.Addr().String()); err == nil {
+		t.Fatal("Serve left the listener open")
+	}
+}
+
+// --- An empty .env value followed by a comment is empty.
+
+func TestEnvFileEmptyValueWithComment(t *testing.T) {
+	path := t.TempDir() + "/.env"
+	os.WriteFile(path, []byte("B= # only a comment\nT=\t# tab\nC=#fff\nE=\n"), 0o600)
+	vals, err := readEnvFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vals["B"] != "" || vals["T"] != "" || vals["C"] != "#fff" || vals["E"] != "" {
+		t.Fatalf("%q", vals)
+	}
+}
+
+// --- Validating nested DTOs and slices of them allocates nothing when the
+// input is valid.
+
+type allocOrder struct {
+	Name    string `json:"name" validate:"required"`
+	Address struct {
+		City string `json:"city" validate:"required"`
+	} `json:"address"`
+	Contact *struct {
+		Email string `json:"email" validate:"email"`
+	} `json:"contact"`
+	Items []struct {
+		SKU string `json:"sku" validate:"required"`
+		Qty int    `json:"qty" validate:"min=1"`
+	} `json:"items"`
+	Refs []*struct {
+		ID string `json:"id" validate:"required"`
+	} `json:"refs"`
+}
+
+func TestNestedValidationDoesNotAllocate(t *testing.T) {
+	sv, err := compileValidator(reflect.TypeFor[allocOrder]())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var o allocOrder
+	if err := json.Unmarshal([]byte(`{"name":"x","address":{"city":"Pune"},"contact":{"email":"a@b.co"},
+		"items":[{"sku":"a","qty":1},{"sku":"b","qty":2},{"sku":"c","qty":3}],"refs":[{"id":"r"},null]}`), &o); err != nil {
+		t.Fatal(err)
+	}
+	if errs := sv.validate(unsafe.Pointer(&o), nil); len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	if n := testing.AllocsPerRun(100, func() { sv.validate(unsafe.Pointer(&o), nil) }); n != 0 {
+		t.Fatalf("valid input: %v allocs, want 0", n)
+	}
+	// Failures still name the full path.
+	o.Items[1].Qty, o.Refs[0].ID, o.Contact.Email = 0, "", "bad"
+	got := strings.Join(sv.validate(unsafe.Pointer(&o), nil), "; ")
+	want := "contact.email must be an email; items.1.qty must not be less than 1; refs.0.id should not be empty"
+	if got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+}
+
+// --- A header tag in any case costs no more than its canonical form.
+
+func TestHeaderTagCaseDoesNotAllocate(t *testing.T) {
+	allocs := func(h any) float64 {
+		ctrl := ctrlFunc(func(r *Router) { r.Get("/h", h) })
+		app := mustApp(t, Module(ModuleOptions{Controllers: []any{func() ctrlFunc { return ctrl }}}))
+		req := httptest.NewRequest("GET", "/h", nil)
+		req.Header.Set("X-Request-Token", "tok")
+		if rec := serveReq(app, req); rec.Body.String() != "tok" {
+			t.Fatalf("got %q", rec.Body)
+		}
+		w := &nopWriter{h: http.Header{}}
+		return testing.AllocsPerRun(200, func() { w.reset(); app.ServeHTTP(w, req) })
+	}
+	canonical := allocs(Handle(func(c *Ctx, in struct {
+		T string `header:"X-Request-Token"`
+	}) (string, error) {
+		return in.T, nil
+	}))
+	lower := allocs(Handle(func(c *Ctx, in struct {
+		T string `header:"x-request-token"`
+	}) (string, error) {
+		return in.T, nil
+	}))
+	if lower > canonical {
+		t.Fatalf("lowercase header tag: %v allocs, canonical: %v", lower, canonical)
+	}
+}
+
+// --- Minor: *string results are documented as JSON; outer middleware sees
+// 101 after a hijack behind FromHTTP; a default that breaks its own rule is
+// a startup error.
+
+func TestPointerStringResultDocumentedAsJSON(t *testing.T) {
+	ctrl := ctrlFunc(func(r *Router) {
+		r.Get("/ptr", Respond(func(c *Ctx) (*string, error) { s := "up"; return &s, nil }))
+	})
+	app := mustApp(t, Module(ModuleOptions{Controllers: []any{func() ctrlFunc { return ctrl }}}))
+	rec := serveReq(app, httptest.NewRequest("GET", "/ptr", nil))
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("sent as %q", ct)
+	}
+	spec, _ := app.OpenAPI()
+	if strings.Contains(string(spec), "text/plain") || !strings.Contains(string(spec), "application/json") {
+		t.Fatalf("%s", spec)
+	}
+}
+
+func TestHijackStatusVisibleOutsideFromHTTP(t *testing.T) {
+	status := make(chan int, 1)
+	ctrl := ctrlFunc(func(r *Router) {
+		r.Get("/upgrade", func(c *Ctx) error {
+			conn, buf, err := http.NewResponseController(c.Response()).Hijack()
+			if err != nil {
+				return err
+			}
+			defer conn.Close()
+			buf.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+			return buf.Flush()
+		})
+	})
+	app := mustApp(t, Module(ModuleOptions{Controllers: []any{func() ctrlFunc { return ctrl }}}))
+	app.Use(Middleware(func(next HandlerFunc) HandlerFunc {
+		return func(c *Ctx) error {
+			err := next(c)
+			status <- c.StatusCode()
+			return err
+		}
+	}), FromHTTP(func(h http.Handler) http.Handler { return h }))
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+	res, err := http.Get(srv.URL + "/upgrade")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if got := <-status; got != http.StatusSwitchingProtocols {
+		t.Fatalf("outer middleware saw status %d, want 101", got)
+	}
+}
+
+func TestDefaultBreakingItsOwnRuleFailsAtInit(t *testing.T) {
+	ctrl := ctrlFunc(func(r *Router) {
+		r.Get("/d", Handle(func(c *Ctx, in struct {
+			Page int `query:"page" default:"0" validate:"min=1"`
+		}) (string, error) {
+			return "", nil
+		}))
+	})
+	app, err := Create(Module(ModuleOptions{Controllers: []any{func() ctrlFunc { return ctrl }}}), quiet...)
+	if err == nil {
+		err = app.Init()
+	}
+	if err == nil || !strings.Contains(err.Error(), `default "0"`) || !strings.Contains(err.Error(), "min=1") {
+		t.Fatalf("got %v", err)
+	}
+	_, err = LoadConfig[struct {
+		Port int `env:"PORT" default:"0" validate:"min=1"`
+	}](ConfigLookup(func(string) (string, bool) { return "", false }))
+	if err == nil || !strings.Contains(err.Error(), `default "0"`) {
+		t.Fatalf("config: got %v", err)
+	}
+	// With omitempty, a zero default skips the rules, so it is fine.
+	cfg, err := LoadConfig[struct {
+		Port int `env:"PORT" default:"0" validate:"omitempty,min=1"`
+	}](ConfigLookup(func(string) (string, bool) { return "", false }))
+	if err != nil || cfg.Port != 0 {
+		t.Fatalf("omitempty config: %v", err)
+	}
+	ctrl = ctrlFunc(func(r *Router) {
+		r.Get("/d", Handle(func(c *Ctx, in struct {
+			Page int `query:"page" default:"0" validate:"min=1,omitempty"`
+		}) (string, error) {
+			return "", nil
+		}))
+	})
+	if err := mustApp(t, Module(ModuleOptions{Controllers: []any{func() ctrlFunc { return ctrl }}})).Init(); err != nil {
+		t.Fatalf("omitempty input: %v", err)
 	}
 }

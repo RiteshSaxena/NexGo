@@ -14,10 +14,15 @@
   `[]Middleware` with `...` no longer compiles; pass the values directly or
   convert the slice.
 - Misconfigured inputs are startup errors instead of silent request-time
-  failures: a `default` that doesn't convert to the field's type, a
+  failures: a `default` that doesn't convert to the field's type or breaks
+  the field's own `validate` rules, an embedded pointer to a struct with
+  source tags, a
   `param` tag naming no parameter of the route path, and `param`/`query`/
   `header` tags inside a non-embedded nested struct. Config fields with an
-  invalid `default` make `LoadConfig` return an error naming the field.
+  invalid `default`, or one that breaks their rules, make `LoadConfig`
+  return an error naming the field.
+- `Serve` and `Listen` after `Close` return `http.ErrServerClosed` instead
+  of serving an app whose shutdown hooks have already run.
 
 ### Added
 
@@ -108,6 +113,16 @@
   they are sent as JSON.
 - `.env` files: `KEY=value # comment` kept the comment in the value.
 
+- Embedded structs of unexported types were skipped by the binder,
+  validator, config loader and OpenAPI parameters: their `query`/`header`
+  fields stayed zero, their `validate` rules never ran (though the body was
+  decoded into them and the spec documented the rules), and their config
+  fields were never loaded.
+- `.env` files: `KEY= # comment` loaded the comment as the value.
+- A `*string` result was documented as `text/plain` though it is sent as
+  JSON.
+- Middleware outside `FromHTTP` saw status `0` after a hijack; it now sees
+  `101`, as without `FromHTTP`.
 ### Performance
 
 - Map-indexed lookup for routing levels with many static siblings.
@@ -116,6 +131,10 @@
 - The JSON `Content-Type` and static route headers are prepared once.
   Typed JSON routes save one allocation per request.
 - Responses over 2 KiB carry a `Content-Length`.
+- Validating nested structs and slices of them no longer allocates for
+  valid input (it allocated once per nested struct and slice element).
+- A `header` tag that isn't in canonical form (`header:"x-request-id"`) no
+  longer costs an allocation per request.
 
 ## v0.1.0
 

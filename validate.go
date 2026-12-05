@@ -41,8 +41,9 @@ type fieldRules struct {
 	rules       []rule
 	nested      *structValidator
 	nestedPtr   bool
-	nestedSl    reflect.Type // slice type when validating []struct or []*struct
-	nestedSlPtr bool         // elements are pointers
+	nestedSl    bool    // validating []struct or []*struct
+	nestedSlPtr bool    // elements are pointers
+	elemSize    uintptr // size of one slice element
 }
 
 type structValidator struct {
@@ -72,16 +73,21 @@ func compileStruct(t reflect.Type, seen map[reflect.Type]*structValidator) (*str
 func (sv *structValidator) walk(t reflect.Type, base uintptr, seen map[reflect.Type]*structValidator) error {
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
-		if !f.IsExported() {
-			continue
-		}
 		if f.Anonymous && f.Type.Kind() == reflect.Struct && f.Tag.Get("validate") == "" {
-			if err := sv.walk(f.Type, base+f.Offset, seen); err != nil {
+			if err := sv.walk(f.Type, base+f.Offset, seen); err != nil { // even if its type is unexported
 				return err
 			}
 			continue
 		}
+		if !f.IsExported() {
+			continue
+		}
 		fr := fieldRules{name: fieldName(f), offset: base + f.Offset, isZero: zeroCheck(f.Type)}
+		var def unsafe.Pointer // the field's default, checked against its rules below
+		if _, _, bound := sourceTag(f); bound {
+			def = defaultValue(f.Type, f.Tag.Get("default"))
+		}
+		var broken string // first rule the default fails
 		if tag := f.Tag.Get("validate"); tag != "" && tag != "-" {
 			for _, part := range strings.Split(tag, ",") {
 				part = strings.TrimSpace(part)
@@ -96,8 +102,14 @@ func (sv *structValidator) walk(t reflect.Type, base uintptr, seen map[reflect.T
 				if err != nil {
 					return fmt.Errorf("nexgo: %s.%s: %w", t, f.Name, err)
 				}
+				if def != nil && !r.check(def) && broken == "" {
+					broken = part
+				}
 				fr.rules = append(fr.rules, r)
 			}
+		}
+		if broken != "" && !(fr.omitempty && fr.isZero(def)) {
+			return fmt.Errorf("nexgo: %s.%s: %w", t, f.Name, defaultBreaksRule(f.Tag.Get("default"), broken))
 		}
 		// Recurse into nested DTOs.
 		ft := f.Type
@@ -119,20 +131,46 @@ func (sv *structValidator) walk(t reflect.Type, base uintptr, seen map[reflect.T
 			if err != nil {
 				return err
 			}
-			fr.nested, fr.nestedSl = n, ft
+			fr.nested, fr.nestedSl, fr.elemSize = n, true, ft.Elem().Size()
 		case ft.Kind() == reflect.Slice && ft.Elem().Kind() == reflect.Pointer &&
 			ft.Elem().Elem().Kind() == reflect.Struct && !isOpaqueStruct(ft.Elem().Elem()):
 			n, err := compileStruct(ft.Elem().Elem(), seen)
 			if err != nil {
 				return err
 			}
-			fr.nested, fr.nestedSl, fr.nestedSlPtr = n, ft, true
+			fr.nested, fr.nestedSl, fr.nestedSlPtr, fr.elemSize = n, true, true, ft.Elem().Size()
 		}
 		if len(fr.rules) > 0 || fr.nested != nil {
 			sv.fields = append(sv.fields, fr)
 		}
 	}
 	return nil
+}
+
+// defaultValue converts a default tag at startup so it can be checked against
+// the field's own rules. It returns nil if there is no default, or if it
+// doesn't convert (the binder and config loader report that).
+func defaultValue(t reflect.Type, def string) unsafe.Pointer {
+	if def == "" {
+		return nil
+	}
+	p := reflect.New(t).UnsafePointer()
+	if t.Kind() == reflect.Slice && t.Elem().Kind() != reflect.Uint8 {
+		if ms, err := sliceSetter(t); err != nil || ms(p, splitList(def)) != nil {
+			return nil
+		}
+		return p
+	}
+	if set, err := setterFor(t); err != nil || set(p, def) != nil {
+		return nil
+	}
+	return p
+}
+
+// defaultBreaksRule reports a default that its own validate rule rejects,
+// which would otherwise fail every request (or config load) that relies on it.
+func defaultBreaksRule(def, rule string) error {
+	return fmt.Errorf("default %q breaks its own rule %q; change the default or the rule", def, rule)
 }
 
 // isOpaqueStruct reports structs (like time.Time) that should not be walked.
@@ -151,44 +189,76 @@ func fieldName(f reflect.StructField) string {
 	return f.Name
 }
 
-func (sv *structValidator) validate(p unsafe.Pointer, prefix string, errs []string) []string {
+// validate checks the struct at p and appends a message for every failed
+// rule to errs. Valid input is checked without building any strings, so it
+// allocates nothing; field paths ("items.3.qty") are built in a second pass
+// only when something failed.
+func (sv *structValidator) validate(p unsafe.Pointer, errs []string) []string {
+	if _, ok := sv.walkRules(p, "", nil, false); ok {
+		return errs
+	}
+	errs, _ = sv.walkRules(p, "", errs, true)
+	return errs
+}
+
+// walkRules runs every rule. With collect false it stops at the first failure
+// and builds nothing; with collect true it appends a message per failure.
+func (sv *structValidator) walkRules(p unsafe.Pointer, prefix string, errs []string, collect bool) ([]string, bool) {
+	ok := true
 	for i := range sv.fields {
 		f := &sv.fields[i]
 		fp := unsafe.Add(p, f.offset)
-		zero := f.isZero(fp)
-		if !(f.omitempty && zero) {
+		if !(f.omitempty && f.isZero(fp)) {
 			for _, r := range f.rules {
 				if !r.check(fp) {
-					errs = append(errs, prefix+r.msg)
+					if !collect {
+						return errs, false
+					}
+					errs, ok = append(errs, prefix+r.msg), false
 				}
 			}
 		}
 		if f.nested == nil {
 			continue
 		}
+		var sub string
+		if collect {
+			sub = prefix + f.name + "."
+		}
+		nestedOK := true
 		switch {
 		case f.nestedPtr:
 			if ptr := *(*unsafe.Pointer)(fp); ptr != nil {
-				errs = f.nested.validate(ptr, prefix+f.name+".", errs)
+				errs, nestedOK = f.nested.walkRules(ptr, sub, errs, collect)
 			}
-		case f.nestedSl != nil:
-			sl := reflect.NewAt(f.nestedSl, fp).Elem()
-			for j := 0; j < sl.Len(); j++ {
-				var ep unsafe.Pointer
+		case f.nestedSl:
+			data, n := *(*unsafe.Pointer)(fp), len(*(*[]byte)(fp)) // any slice header
+			for j := 0; j < n && (nestedOK || collect); j++ {
+				ep := unsafe.Add(data, uintptr(j)*f.elemSize)
 				if f.nestedSlPtr {
-					if ep = sl.Index(j).UnsafePointer(); ep == nil {
+					if ep = *(*unsafe.Pointer)(ep); ep == nil {
 						continue
 					}
-				} else {
-					ep = sl.Index(j).Addr().UnsafePointer()
 				}
-				errs = f.nested.validate(ep, prefix+f.name+"."+strconv.Itoa(j)+".", errs)
+				var elem string
+				if collect {
+					elem = sub + strconv.Itoa(j) + "."
+				}
+				var elemOK bool
+				errs, elemOK = f.nested.walkRules(ep, elem, errs, collect)
+				nestedOK = nestedOK && elemOK
 			}
 		default:
-			errs = f.nested.validate(fp, prefix+f.name+".", errs)
+			errs, nestedOK = f.nested.walkRules(fp, sub, errs, collect)
+		}
+		if !nestedOK {
+			if !collect {
+				return errs, false
+			}
+			ok = false
 		}
 	}
-	return errs
+	return errs, ok
 }
 
 func zeroCheck(t reflect.Type) check {

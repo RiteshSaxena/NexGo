@@ -169,7 +169,7 @@ func NewApp(opts ...nexgo.Option) (*nexgo.App, error) {
 - **Validation errors** are collected and returned together as a 400 with a `message` list.
 - **Nested structs**, `*struct`, `[]struct` and `[]*struct` are validated recursively.
 - **Custom checks:** give the DTO a `Validate() error` method, or use a pipe.
-- **Source tags** (`param`, `query`, `header`) work on fields of the input struct or of embedded structs only, never inside a named nested struct field. `param` names must exist in the route path. Startup fails otherwise, as it does for a `default` that doesn't convert.
+- **Source tags** (`param`, `query`, `header`) work on fields of the input struct or of structs embedded by value (exported or not), never inside a named nested struct field or an embedded pointer. `param` names must exist in the route path. Startup fails otherwise, as it does for a `default` that doesn't convert or breaks the field's own rules.
 
 ## Rules that prevent most mistakes
 

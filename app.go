@@ -77,6 +77,7 @@ type App struct {
 
 	mu          sync.Mutex
 	server      *http.Server
+	closing     bool // set by shutdown under mu; Serve refuses to start once it is
 	shutdownMu  sync.Once
 	shutdownErr error
 	closed      chan struct{}
@@ -805,8 +806,13 @@ func (a *App) Listen(addr string) error {
 	return a.Serve(ln)
 }
 
-// Serve is Listen on an existing listener.
+// Serve is Listen on an existing listener. After Close it closes ln and
+// returns http.ErrServerClosed without serving.
 func (a *App) Serve(ln net.Listener) error {
+	if a.isClosing() {
+		ln.Close()
+		return http.ErrServerClosed
+	}
 	if err := a.Init(); err != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), a.shutdownTimeout)
 		defer cancel()
@@ -821,6 +827,11 @@ func (a *App) Serve(ln net.Listener) error {
 		fn(srv)
 	}
 	a.mu.Lock()
+	if a.closing { // Close ran while Init was running
+		a.mu.Unlock()
+		ln.Close()
+		return http.ErrServerClosed
+	}
 	a.server = srv
 	a.mu.Unlock()
 
@@ -858,9 +869,18 @@ func (a *App) Serve(ln net.Listener) error {
 // from any goroutine; every call returns once shutdown has finished.
 func (a *App) Close(ctx context.Context) error { return a.shutdown(ctx, "") }
 
+func (a *App) isClosing() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.closing
+}
+
 func (a *App) shutdown(ctx context.Context, signal string) error {
 	a.shutdownMu.Do(func() {
 		defer close(a.closed)
+		a.mu.Lock()
+		a.closing = true
+		a.mu.Unlock()
 		var errs []error
 		insts := a.c.instances
 		reverse := func(fn func(any)) {

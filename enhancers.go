@@ -230,8 +230,8 @@ func (t *tracker) Flush() {
 // (WebSockets) work behind net/http middleware.
 func (t *tracker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	conn, rw, err := http.NewResponseController(t.ResponseWriter).Hijack()
-	if err == nil {
-		t.wrote = true
+	if err == nil && !t.wrote {
+		t.status, t.wrote = http.StatusSwitchingProtocols, true // as Ctx reports for a hijack
 	}
 	return conn, rw, err
 }

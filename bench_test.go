@@ -158,3 +158,44 @@ func BenchmarkRouter_FindWide(b *testing.B) {
 func BenchmarkNexgo_NotFound(b *testing.B) {
 	run(b, benchApp(b), httptest.NewRequest("GET", "/api/nope/nothing", nil), "")
 }
+
+type benchOrder struct {
+	Customer string `json:"customer" validate:"required"`
+	Address  struct {
+		City string `json:"city" validate:"required"`
+	} `json:"address"`
+	Items []struct {
+		SKU string `json:"sku" validate:"required"`
+		Qty int    `json:"qty" validate:"min=1"`
+	} `json:"items" validate:"min=1"`
+}
+
+const orderBody = `{"customer":"Ada","address":{"city":"Pune"},"items":[` +
+	`{"sku":"a","qty":1},{"sku":"b","qty":1},{"sku":"c","qty":1},{"sku":"d","qty":1},{"sku":"e","qty":1},` +
+	`{"sku":"f","qty":1},{"sku":"g","qty":1},{"sku":"h","qty":1},{"sku":"i","qty":1},{"sku":"j","qty":1}]}`
+
+// A body with a nested struct and a slice of ten nested structs.
+func BenchmarkNexgo_NestedBody(b *testing.B) {
+	ctrl := ctrlFunc(func(r *Router) {
+		r.Post("/orders", Handle(func(c *Ctx, in benchOrder) (int, error) { return len(in.Items), nil }))
+	})
+	app := mustApp(b, Module(ModuleOptions{Controllers: []any{func() ctrlFunc { return ctrl }}}))
+	req := httptest.NewRequest("POST", "/orders", strings.NewReader(orderBody))
+	req.Header.Set("Content-Type", "application/json")
+	run(b, app, req, orderBody)
+}
+
+// A header tag written in lower case.
+func BenchmarkNexgo_HeaderLowercase(b *testing.B) {
+	ctrl := ctrlFunc(func(r *Router) {
+		r.Get("/h", Handle(func(c *Ctx, in struct {
+			Token string `header:"x-request-token"`
+		}) (string, error) {
+			return in.Token, nil
+		}))
+	})
+	app := mustApp(b, Module(ModuleOptions{Controllers: []any{func() ctrlFunc { return ctrl }}}))
+	req := httptest.NewRequest("GET", "/h", nil)
+	req.Header.Set("X-Request-Token", "t")
+	run(b, app, req, "")
+}

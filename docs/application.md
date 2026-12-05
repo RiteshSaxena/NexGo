@@ -133,6 +133,9 @@ srv.Shutdown(ctx)
 app.Close(ctx) // runs the shutdown hooks
 ```
 
+A closed app stays closed: `Serve` and `Listen` after `Close` return
+`http.ErrServerClosed` without serving.
+
 Mount NexGo next to other handlers:
 
 ```go
