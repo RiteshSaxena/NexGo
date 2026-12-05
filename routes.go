@@ -21,12 +21,14 @@ import (
 type Router struct {
 	parent       *Router
 	prefix       string
-	middleware   []Middleware
+	middleware   []any
 	guards       []any
 	interceptors []any
 	filters      []any
 	pipes        []any
 	meta         map[string]any
+	tags         []string
+	security     *[]string
 	routes       *[]*routeDef
 }
 
@@ -40,7 +42,7 @@ type routeDef struct {
 
 type routeConfig struct {
 	status       int
-	middleware   []Middleware
+	middleware   []any
 	guards       []any
 	interceptors []any
 	filters      []any
@@ -49,6 +51,7 @@ type routeConfig struct {
 	headers      [][2]string
 	bodyLimit    int64
 	bodyLimitSet bool
+	doc          routeDoc
 }
 
 // RouteOption configures a single route.
@@ -78,8 +81,9 @@ func Pipes(p ...any) RouteOption {
 	return func(c *routeConfig) { c.pipes = append(c.pipes, p...) }
 }
 
-// Middlewares adds route-scoped middleware.
-func Middlewares(mw ...Middleware) RouteOption {
+// Middlewares adds route-scoped middleware: Middleware values,
+// MiddlewareHandlers, or constructors returning either.
+func Middlewares(mw ...any) RouteOption {
 	return func(c *routeConfig) { c.middleware = append(c.middleware, mw...) }
 }
 
@@ -120,8 +124,10 @@ func Compose(opts ...RouteOption) RouteOption {
 // Prefix sets the path prefix for this controller or group.
 func (r *Router) Prefix(p string) *Router { r.prefix = p; return r }
 
-// Use adds middleware for every route of this controller or group.
-func (r *Router) Use(mw ...Middleware) *Router {
+// Use adds middleware for every route of this controller or group: Middleware
+// values, MiddlewareHandlers, or constructors returning either, with
+// dependencies injected from the controller's module.
+func (r *Router) Use(mw ...any) *Router {
 	r.middleware = append(r.middleware, mw...)
 	return r
 }
@@ -140,6 +146,16 @@ func (r *Router) UseFilters(f ...any) *Router { r.filters = append(r.filters, f.
 
 // UsePipes adds pipes for every route of this controller or group.
 func (r *Router) UsePipes(p ...any) *Router { r.pipes = append(r.pipes, p...); return r }
+
+// Tags sets the OpenAPI tags of every route in this controller or group
+// (default: the controller's name without a "Controller" suffix).
+func (r *Router) Tags(tags ...string) *Router { r.tags = tags; return r }
+
+// Security documents the OpenAPI security schemes every route in this
+// controller or group requires. It only affects the generated document:
+// guards enforce access. Guards implementing OpenAPISecurity are documented
+// automatically.
+func (r *Router) Security(schemes ...string) *Router { r.security = &schemes; return r }
 
 // SetMeta sets metadata for every route of this controller or group.
 func (r *Router) SetMeta(key string, value any) *Router {

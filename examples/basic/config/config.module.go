@@ -1,21 +1,16 @@
-// Package config is a dynamic, global module: ForRoot builds it from a value,
-// and Global makes *Config injectable in every module without importing it.
+// Package config loads typed configuration from environment variables (and
+// an optional .env file) and makes *Config injectable in every module.
 package config
 
 import "github.com/riteshsaxena/nexgo"
 
 type Config struct {
-	Port       string
-	AdminToken string
-	UserToken  string
+	Port int `env:"PORT" default:"3000" validate:"min=1,max=65535"`
+	// Demo defaults; set real tokens in the environment or .env.
+	AdminToken string `env:"ADMIN_TOKEN" default:"admin-secret" validate:"required,min=8"`
+	UserToken  string `env:"USER_TOKEN" default:"user-secret" validate:"required,min=8"`
 }
 
-// ForRoot returns a module that makes *Config injectable everywhere.
-func ForRoot(cfg Config) *nexgo.ModuleDef {
-	return nexgo.Module(nexgo.ModuleOptions{
-		Name:      "ConfigModule",
-		Global:    true,
-		Providers: []any{nexgo.Value(&cfg)},
-		Exports:   []any{nexgo.Token[*Config]()},
-	})
-}
+// Module is a global module: Create fails with a list of every missing or
+// invalid variable if the configuration is wrong.
+var Module = nexgo.ConfigModule[Config](nexgo.EnvFiles(".env"))

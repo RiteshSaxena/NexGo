@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"reflect"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +42,7 @@ func (stdJSON) Decode(r io.Reader, v any) error { return json.UnmarshalRead(r, v
 // App is a NexGo application. It implements
 // http.Handler, so it plugs into any Go server, test or serverless adapter.
 type App struct {
+	openapiState
 	root    *moduleInst
 	c       *container
 	router  router
@@ -50,7 +52,7 @@ type App struct {
 
 	validate        bool
 	globalPrefix    string
-	globalMW        []Middleware
+	globalMW        []any
 	globalGuards    []any
 	globalIcpts     []any
 	globalFilters   []any
@@ -83,7 +85,17 @@ type App struct {
 
 // resolvedGroup holds a controller's or group's enhancers, resolved once and
 // shared by all of its routes.
+// OpenAPI state, filled during Init.
+type openapiState struct {
+	openapiOpts *OpenAPIOptions
+	docs        []docRoute
+	specOnce    sync.Once
+	spec        []byte
+	specErr     error
+}
+
 type resolvedGroup struct {
+	middleware   []Middleware
 	guards       []Guard
 	interceptors []Interceptor
 	pipes        []Pipe
@@ -212,8 +224,10 @@ func (a *App) SetGlobalPrefix(p string) *App {
 }
 
 // Use adds global middleware. It runs for every request, including 404s
-// (so CORS preflights and request logging work everywhere).
-func (a *App) Use(mw ...Middleware) *App {
+// (so CORS preflights and request logging work everywhere). Each entry is a
+// Middleware, a MiddlewareHandler, or a constructor returning either, whose
+// dependencies are resolved in the root module.
+func (a *App) Use(mw ...any) *App {
 	a.mustConfigure("Use")
 	a.globalMW = append(a.globalMW, mw...)
 	return a
@@ -277,7 +291,10 @@ func (a *App) Init() error {
 func (a *App) init() error {
 	before := len(a.c.instances)
 	// Global enhancers resolve once, in the root module's scope.
-	var err error
+	globalMW, err := resolveAll[Middleware](a, a.root, a.globalMW, "global middleware")
+	if err != nil {
+		return err
+	}
 	if a.guards, err = resolveAll[Guard](a, a.root, a.globalGuards, "global guard"); err != nil {
 		return err
 	}
@@ -297,7 +314,12 @@ func (a *App) init() error {
 			}
 		}
 	}
-	a.handler = compose(a.globalMW, a.dispatch)
+	if a.openapiOpts != nil {
+		if err := a.mountOpenAPI(); err != nil {
+			return err
+		}
+	}
+	a.handler = compose(globalMW, a.dispatch)
 	// Enhancers built from constructors during Init missed Create's
 	// OnModuleInit pass; give them theirs before bootstrap.
 	if err := runOnModuleInit(a.c.instances[before:]); err != nil {
@@ -339,12 +361,21 @@ func (a *App) compileRoute(m *moduleInst, ctrlName string, rd *routeDef) error {
 	pipes := append([]Pipe{}, a.pipes...)
 	var filters []ExceptionFilter
 	meta := map[string]any{}
+	doc := rd.cfg.doc
+	var groupTags []string
+	var groupSecurity *[]string
 	for _, g := range chain {
+		if g.tags != nil {
+			groupTags = g.tags
+		}
+		if g.security != nil {
+			groupSecurity = g.security
+		}
 		rg, err := a.resolveGroup(m, g)
 		if err != nil {
 			return err
 		}
-		mws = append(mws, g.middleware...)
+		mws = append(mws, rg.middleware...)
 		guards = append(guards, rg.guards...)
 		icpts = append(icpts, rg.interceptors...)
 		pipes = append(pipes, rg.pipes...)
@@ -353,11 +384,11 @@ func (a *App) compileRoute(m *moduleInst, ctrlName string, rd *routeDef) error {
 			meta[k] = v
 		}
 	}
-	rg, err := resolveSet(a, m, rd.cfg.guards, rd.cfg.interceptors, rd.cfg.pipes, rd.cfg.filters)
+	rg, err := resolveSet(a, m, rd.cfg.middleware, rd.cfg.guards, rd.cfg.interceptors, rd.cfg.pipes, rd.cfg.filters)
 	if err != nil {
 		return err
 	}
-	mws = append(mws, rd.cfg.middleware...)
+	mws = append(mws, rg.middleware...)
 	guards = append(guards, rg.guards...)
 	icpts = append(icpts, rg.interceptors...)
 	pipes = append(pipes, rg.pipes...)
@@ -369,6 +400,30 @@ func (a *App) compileRoute(m *moduleInst, ctrlName string, rd *routeDef) error {
 	core, err := buildEndpoint(rd.handler, &buildCtx{pipes: pipes, validate: a.validate})
 	if err != nil {
 		return err
+	}
+	// Documentation: tags and security from the innermost group unless the
+	// route sets its own; guards that declare a scheme add it.
+	if doc.tags == nil {
+		doc.tags = groupTags
+	}
+	security := doc.security
+	if security == nil {
+		security = groupSecurity
+	}
+	if security == nil {
+		var names []string
+		for _, gd := range guards {
+			if s, ok := gd.(OpenAPISecurity); ok && !slices.Contains(names, s.OpenAPISecurity()) {
+				names = append(names, s.OpenAPISecurity())
+			}
+		}
+		if names != nil {
+			security = &names
+		}
+	}
+	var inT, outT reflect.Type
+	if et, ok := rd.handler.(endpointTypes); ok {
+		inT, outT = et.types()
 	}
 	// Interceptors: first registered is outermost (global -> controller -> route).
 	for i := len(icpts) - 1; i >= 0; i-- {
@@ -435,6 +490,12 @@ func (a *App) compileRoute(m *moduleInst, ctrlName string, rd *routeDef) error {
 		if err := a.router.add(method, path, rt); err != nil {
 			return err
 		}
+		if rd.method != "ALL" || (method != http.MethodHead && method != http.MethodOptions) {
+			a.docs = append(a.docs, docRoute{
+				method: method, path: path, controller: ctrlName, in: inT, out: outT,
+				raw: outT == nil, status: status, guarded: len(guards) > 0, security: security, doc: doc,
+			})
+		}
 		a.routes = append(a.routes, RouteInfo{Method: method, Path: path, Controller: ctrlName})
 		if !a.quietRoutes {
 			a.logger.Info("Mapped route", "method", method, "path", path, "controller", ctrlName)
@@ -457,7 +518,7 @@ func (a *App) resolveGroup(m *moduleInst, g *Router) (*resolvedGroup, error) {
 	if rg, ok := a.groups[g]; ok {
 		return rg, nil
 	}
-	rg, err := resolveSet(a, m, g.guards, g.interceptors, g.pipes, g.filters)
+	rg, err := resolveSet(a, m, g.middleware, g.guards, g.interceptors, g.pipes, g.filters)
 	if err != nil {
 		return nil, err
 	}
@@ -465,9 +526,12 @@ func (a *App) resolveGroup(m *moduleInst, g *Router) (*resolvedGroup, error) {
 	return rg, nil
 }
 
-func resolveSet(a *App, m *moduleInst, guards, icpts, pipes, filters []any) (*resolvedGroup, error) {
+func resolveSet(a *App, m *moduleInst, mws, guards, icpts, pipes, filters []any) (*resolvedGroup, error) {
 	var rg resolvedGroup
 	var err error
+	if rg.middleware, err = resolveAll[Middleware](a, m, mws, "middleware"); err != nil {
+		return nil, err
+	}
 	if rg.guards, err = resolveAll[Guard](a, m, guards, "guard"); err != nil {
 		return nil, err
 	}
@@ -509,12 +573,30 @@ func resolveAll[T any](a *App, m *moduleInst, raw []any, kind string) ([]T, erro
 	return out, nil
 }
 
+// asEnhancer converts v to T: directly, or from a MiddlewareHandler when T
+// is Middleware.
+func asEnhancer[T any](v any) (T, bool) {
+	if t, ok := v.(T); ok {
+		return t, true
+	}
+	if h, ok := v.(MiddlewareHandler); ok {
+		t, ok := any(Middleware(h.Wrap)).(T)
+		return t, ok
+	}
+	var zero T
+	return zero, false
+}
+
 func resolveOne[T any](a *App, m *moduleInst, item any, kind string) (T, error) {
 	var zero T
-	if v, ok := item.(T); ok {
+	if v, ok := asEnhancer[T](item); ok {
 		return v, nil
 	}
 	switch fn := item.(type) {
+	case func(HandlerFunc) HandlerFunc:
+		if v, ok := any(Middleware(fn)).(T); ok {
+			return v, nil
+		}
 	case func(*Ctx) (bool, error):
 		if v, ok := any(GuardFunc(fn)).(T); ok {
 			return v, nil
@@ -541,7 +623,7 @@ func resolveOne[T any](a *App, m *moduleInst, item any, kind string) (T, error) 
 	}
 	outT := rv.Type().Out(0)
 	if p := a.c.lookup(m, outT); p != nil && p.state == 2 {
-		if v, ok := p.value.Interface().(T); ok {
+		if v, ok := asEnhancer[T](p.value.Interface()); ok {
 			return v, nil
 		}
 	}
@@ -549,11 +631,11 @@ func resolveOne[T any](a *App, m *moduleInst, item any, kind string) (T, error) 
 	if err != nil {
 		return zero, err
 	}
-	v, ok := built.Interface().(T)
+	v, ok := asEnhancer[T](built.Interface())
 	if !ok {
 		return zero, fmt.Errorf("%s does not implement %s", built.Type(), reflect.TypeFor[T]())
 	}
-	a.c.track(v)
+	a.c.track(built.Interface())
 	return v, nil
 }
 

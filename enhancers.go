@@ -15,6 +15,23 @@ type HandlerFunc func(c *Ctx) error
 // function call per request.
 type Middleware func(next HandlerFunc) HandlerFunc
 
+// MiddlewareHandler is middleware as a type. Pass its constructor to Use,
+// Router.Use or Middlewares and the constructor's parameters are injected,
+// just like a guard's:
+//
+//	type RateLimit struct{ store *redis.Client }
+//
+//	func NewRateLimit(store *redis.Client) *RateLimit { return &RateLimit{store} }
+//
+//	func (m *RateLimit) Wrap(next nexgo.HandlerFunc) nexgo.HandlerFunc {
+//		return func(c *nexgo.Ctx) error { ...; return next(c) }
+//	}
+//
+//	app.Use(NewRateLimit)
+type MiddlewareHandler interface {
+	Wrap(next HandlerFunc) HandlerFunc
+}
+
 // Guard decides whether a request may proceed.
 // Returning false yields 403 Forbidden; return an *HTTPError for anything else
 // (e.g. Unauthorized).

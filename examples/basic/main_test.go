@@ -2,84 +2,85 @@ package main
 
 import (
 	"context"
-	"io"
+	"errors"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/riteshsaxena/nexgo"
 	"github.com/riteshsaxena/nexgo/examples/basic/config"
 	"github.com/riteshsaxena/nexgo/examples/basic/users"
+	"github.com/riteshsaxena/nexgo/nexgotest"
 )
 
-var testCfg = config.Config{AdminToken: "admin", UserToken: "user"}
+// Tests use fixed tokens instead of reading the environment.
+var testCfg = &config.Config{Port: 3000, AdminToken: "admin-token", UserToken: "user-token"}
 
-func newTestApp(t *testing.T, opts ...nexgo.Option) *nexgo.App {
+func newTestAPI(t *testing.T, opts ...nexgo.Option) *nexgotest.Client {
 	t.Helper()
-	opts = append(opts, nexgo.WithLogger(slog.New(slog.DiscardHandler)))
-	app, err := NewApp(testCfg, opts...)
+	opts = append(opts, nexgo.WithLogger(slog.New(slog.DiscardHandler)), nexgo.WithQuietRoutes(),
+		nexgo.Override(testCfg))
+	app, err := NewApp(opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := app.Init(); err != nil {
-		t.Fatal(err)
-	}
-	return app
-}
-
-func do(t *testing.T, app http.Handler, method, path, token, body string) (int, string, http.Header) {
-	t.Helper()
-	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	if body != "" {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	rec := httptest.NewRecorder()
-	app.ServeHTTP(rec, req)
-	b, _ := io.ReadAll(rec.Body)
-	return rec.Code, strings.TrimSpace(string(b)), rec.Header()
+	t.Cleanup(func() { app.Close(context.Background()) })
+	return nexgotest.New(t, app)
 }
 
 func TestUsersFlow(t *testing.T) {
-	app := newTestApp(t)
+	api := newTestAPI(t)
+	admin := api.WithBearer("admin-token")
 
-	cases := []struct {
-		name, method, path, token, body string
-		wantCode                        int
-		wantBody                        string
-	}{
-		{"health", "GET", "/api/health", "", "", 200, `{"status":"ok"}`},
-		{"list seeded", "GET", "/api/users", "", "", 200, `[{"id":1,"name":"Ada Lovelace","email":"ada@example.com","role":"admin"}]`},
-		{"get one", "GET", "/api/users/1", "", "", 200, `{"id":1,"name":"Ada Lovelace","email":"ada@example.com","role":"admin"}`},
-		{"not found", "GET", "/api/users/99", "", "", 404, `{"statusCode":404,"message":"user not found","error":"Not Found"}`},
-		{"bad id", "GET", "/api/users/abc", "", "", 400, `{"statusCode":400,"message":"id must be a valid int","error":"Bad Request"}`},
-		{"bad query", "GET", "/api/users?limit=500", "", "", 400, `{"statusCode":400,"message":["limit must not be greater than 100"],"error":"Bad Request"}`},
-		{"no token", "POST", "/api/users", "", `{"name":"Grace","email":"grace@example.com"}`, 401, `{"statusCode":401,"message":"missing bearer token","error":"Unauthorized"}`},
-		{"wrong role", "POST", "/api/users", "user", `{"name":"Grace","email":"grace@example.com"}`, 403, `{"statusCode":403,"message":"Forbidden resource","error":"Forbidden"}`},
-		{"invalid dto", "POST", "/api/users", "admin", `{"name":"G","email":"nope","role":"root"}`, 400,
-			`{"statusCode":400,"message":["name must be longer than or equal to 2 characters","email must be an email","role must be one of the following values: admin, user"],"error":"Bad Request"}`},
-		{"create", "POST", "/api/users", "admin", `{"name":"Grace","email":"grace@example.com"}`, 201, `{"id":2,"name":"Grace","email":"grace@example.com","role":"user"}`},
-		{"delete", "DELETE", "/api/users/2", "admin", "", 204, ``},
-		{"delete again", "DELETE", "/api/users/2", "admin", "", 404, `{"statusCode":404,"message":"user not found","error":"Not Found"}`},
-		{"unknown route", "GET", "/api/nope", "", "", 404, `{"statusCode":404,"message":"Cannot GET /api/nope","error":"Not Found"}`},
-		{"wrong method", "PUT", "/api/users", "", "", 405, `{"statusCode":405,"message":"Method Not Allowed","error":"Method Not Allowed"}`},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			code, body, _ := do(t, app, tc.method, tc.path, tc.token, tc.body)
-			if code != tc.wantCode || body != tc.wantBody {
-				t.Fatalf("got %d %s\nwant %d %s", code, body, tc.wantCode, tc.wantBody)
-			}
-		})
-	}
+	api.Get("/api/health").
+		ExpectStatus(200).
+		ExpectJSON(`{"status":"ok"}`)
+	api.Get("/api/users").
+		ExpectStatus(200).
+		ExpectJSON(`[{"id":1,"name":"Ada Lovelace","email":"ada@example.com","role":"admin"}]`)
+	api.Get("/api/users/1").
+		ExpectStatus(200).
+		ExpectJSON(users.User{ID: 1, Name: "Ada Lovelace", Email: "ada@example.com", Role: "admin"})
+	api.Get("/api/users/99").
+		ExpectStatus(404).
+		ExpectJSON(`{"statusCode":404,"message":"user not found","error":"Not Found"}`)
+	api.Get("/api/users/abc").
+		ExpectStatus(400).
+		ExpectJSON(`{"statusCode":400,"message":"id must be a valid int","error":"Bad Request"}`)
+	api.Get("/api/users").Query("limit", "500").
+		ExpectStatus(400).
+		ExpectJSON(`{"statusCode":400,"message":["limit must not be greater than 100"],"error":"Bad Request"}`)
 
-	_, _, h := do(t, app, "GET", "/api/health", "", "")
-	if h.Get("X-Response-Time") == "" || h.Get("X-Request-Id") == "" {
-		t.Fatalf("missing global middleware/interceptor headers: %v", h)
+	grace := users.CreateUserDto{Name: "Grace", Email: "grace@example.com"}
+	api.Post("/api/users", grace).
+		ExpectStatus(401).
+		ExpectJSON(`{"statusCode":401,"message":"missing bearer token","error":"Unauthorized"}`)
+	api.Post("/api/users", grace).Bearer("user-token").
+		ExpectStatus(403).
+		ExpectJSON(`{"statusCode":403,"message":"Forbidden resource","error":"Forbidden"}`)
+	admin.Post("/api/users", `{"name":"G","email":"nope","role":"root"}`).
+		ExpectStatus(400).
+		ExpectJSON(`{"statusCode":400,"error":"Bad Request","message":[
+			"name must be longer than or equal to 2 characters",
+			"email must be an email",
+			"role must be one of the following values: admin, user"]}`)
+
+	var created users.User
+	admin.Post("/api/users", grace).
+		ExpectStatus(201).
+		Decode(&created)
+	if created.ID != 2 || created.Role != "user" {
+		t.Fatalf("created %+v", created)
+	}
+	admin.Delete("/api/users/2").ExpectStatus(204).ExpectBody("")
+	admin.Delete("/api/users/2").ExpectStatus(404)
+
+	api.Get("/api/nope").ExpectStatus(404)
+	api.Put("/api/users", nil).ExpectStatus(405).ExpectHeader("Allow", "GET, POST, HEAD, OPTIONS")
+
+	res := api.Get("/api/health").Do()
+	if res.Header().Get("X-Response-Time") == "" || res.Header().Get("X-Request-Id") == "" {
+		t.Fatalf("missing global middleware/interceptor headers: %v", res.Header())
 	}
 }
 
@@ -92,13 +93,38 @@ func (fakeRepo) Get(context.Context, int) (users.User, bool, error) {
 }
 
 func TestOverrideProvider(t *testing.T) {
-	app := newTestApp(t, nexgo.Override[users.UserRepository](fakeRepo{}))
-	code, body, _ := do(t, app, "GET", "/api/users/7", "", "")
-	if code != 200 || body != `{"id":7,"name":"Fake","email":"","role":""}` {
-		t.Fatalf("got %d %s", code, body)
+	api := newTestAPI(t, nexgo.Override[users.UserRepository](fakeRepo{}))
+	api.Get("/api/users/7").
+		ExpectStatus(200).
+		ExpectJSON(`{"id":7,"name":"Fake","email":"","role":""}`)
+}
+
+func TestOpenAPIDocument(t *testing.T) {
+	api := newTestAPI(t)
+	var doc struct {
+		Paths map[string]map[string]struct {
+			Summary  string                `json:"summary"`
+			Security []map[string][]string `json:"security"`
+		} `json:"paths"`
 	}
-	svc := nexgo.MustGet[*users.UsersService](app)
-	if svc == nil {
-		t.Fatal("expected UsersService from app.Get")
+	api.Get("/openapi.json").ExpectStatus(200).Decode(&doc)
+
+	create := doc.Paths["/api/users"]["post"]
+	if create.Summary != "Create a user" || len(create.Security) != 1 || create.Security[0]["bearer"] == nil {
+		t.Fatalf("POST /api/users: %+v", create)
+	}
+	if list := doc.Paths["/api/users"]["get"]; list.Security != nil {
+		t.Fatalf("GET /api/users should be public: %+v", list)
+	}
+	api.Get("/docs").ExpectStatus(200).ExpectBodyContains("SwaggerUIBundle")
+}
+
+func TestConfigFromEnvironment(t *testing.T) {
+	t.Setenv("ADMIN_TOKEN", "short")
+	t.Setenv("PORT", "http")
+	_, err := nexgo.Create(AppModule, nexgo.WithLogger(slog.New(slog.DiscardHandler)))
+	var ce *nexgo.ConfigError
+	if !errors.As(err, &ce) || strings.Join(ce.Problems, "; ") != "PORT must be a valid int; ADMIN_TOKEN must be longer than or equal to 8 characters" {
+		t.Fatalf("got %v", err)
 	}
 }

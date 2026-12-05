@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+### Added
+
+- **OpenAPI 3.1 generation.** `WithOpenAPI` serves `/openapi.json` and an
+  interactive `/docs` page; `app.OpenAPI()` returns the document. Paths,
+  parameters, request bodies, response schemas, status codes and validation
+  constraints come from typed handlers, with no annotations. Optional route
+  options: `Summary`, `Description`, `Tags`, `OperationID`, `Returns`,
+  `Deprecated`, `Hidden`, `Security`. Guards implementing
+  `OpenAPISecurity` document their scheme on every route they protect.
+- **Typed configuration.** `LoadConfig[T]` and `ConfigModule[T]` read a
+  struct from environment variables and `.env` files using `env`,
+  `default`, `validate` and `envPrefix` tags, reporting every problem at
+  once. Options: `EnvPrefix`, `EnvFiles`, `ConfigLookup`.
+- **`nexgotest` package** with fluent HTTP assertions:
+  `api.Get("/users/1").ExpectStatus(200).ExpectJSON(...)`.
+- **Middleware with injected dependencies.** `Use`, `Router.Use` and
+  `Middlewares` accept constructors returning a `Middleware` or a
+  `MiddlewareHandler` (a type with a `Wrap` method), like guards do.
+- `time.Duration` fields in param, query and header binding.
+- MIT license.
+- `AGENTS.md` for contributors, and an Agent Skill for building NexGo apps
+  (`skills/nexgo-app`).
+
+### Changed
+
+- `Override[T]` makes `Create` fail when no module registers `T`, instead
+  of silently doing nothing.
+- `Use`, `Router.Use` and `Middlewares` take `...any`. Passing a
+  `[]Middleware` with `...` no longer compiles; pass the values directly or
+  convert the slice.
+
 ### Breaking changes
 
 - `CORS` panics when `AllowCredentials` is set without an explicit `Origins`

@@ -1,0 +1,92 @@
+# Configuration
+
+Describe your configuration as a struct and NexGo loads it from environment
+variables, converting and validating each value with the same rules as
+request input.
+
+```go
+type Config struct {
+	Port        int           `env:"PORT" default:"3000" validate:"min=1,max=65535"`
+	DatabaseURL string        `env:"DATABASE_URL" validate:"required,url"`
+	Debug       bool          `env:"DEBUG"`
+	Origins     []string      `env:"CORS_ORIGINS"`  // comma-separated
+	Timeout     time.Duration `env:"TIMEOUT" default:"5s"`
+	MaxConns    *int          `env:"MAX_CONNS"`     // nil when unset
+	DB          DBConfig      `envPrefix:"DB_"`     // DB_HOST, DB_PORT, ...
+}
+
+type DBConfig struct {
+	Host string `env:"HOST" default:"localhost"`
+	Port int    `env:"PORT" default:"5432"`
+}
+```
+
+## As a module
+
+`nexgo.ConfigModule[T]` is a global module that loads `T` once during
+`Create` and makes `*T` injectable everywhere:
+
+```go
+var AppModule = nexgo.Module(nexgo.ModuleOptions{
+	Imports: []*nexgo.ModuleDef{
+		nexgo.ConfigModule[Config](nexgo.EnvFiles(".env")),
+		users.Module,
+	},
+})
+
+func NewUsersRepository(cfg *Config) (*UsersRepository, error) { ... }
+```
+
+If anything is missing or invalid, `Create` fails and lists every problem
+at once:
+
+```
+nexgo: invalid configuration:
+  PORT must be a valid int
+  DATABASE_URL should not be empty
+  DB_PORT must not be less than 1
+```
+
+Messages name the variable, never its value, so secrets don't end up in
+logs.
+
+## Directly
+
+```go
+cfg, err := nexgo.LoadConfig[Config]()
+```
+
+`err` is a `*nexgo.ConfigError` whose `Problems` field lists each message.
+
+## Tags
+
+| Tag | |
+|---|---|
+| `env:"NAME"` | The variable to read. Fields without `env` are left alone. |
+| `default:"value"` | Used when the variable is unset or empty. |
+| `validate:"..."` | Any [validation rule](validation.md#validation-rules). |
+| `envPrefix:"DB_"` | On a nested struct field: prefixes its fields' names. |
+
+Supported types are the same as for query parameters: strings, booleans,
+numbers, `time.Duration` (`"5s"`, `"1h30m"`), any `encoding.TextUnmarshaler`
+(such as `time.Time` or a UUID type), pointers to these (left `nil` when
+unset), and slices of these, written as a comma-separated list.
+
+## Options
+
+| Option | |
+|---|---|
+| `nexgo.EnvPrefix("APP_")` | Prefixes every name: `env:"PORT"` reads `APP_PORT`. |
+| `nexgo.EnvFiles(".env", ...)` | Also reads `KEY=VALUE` files. The real environment wins over files, and earlier files win over later ones. Missing files are skipped. `#` comments, `export ` and quoted values are supported. |
+| `nexgo.ConfigLookup(fn)` | Replaces `os.LookupEnv`, to read from another store. |
+
+## In tests
+
+Replace the loaded configuration with a fixed value, so tests don't depend
+on the environment:
+
+```go
+app, err := nexgo.Create(AppModule, nexgo.Override(&Config{Port: 3000, DatabaseURL: "postgres://test"}))
+```
+
+Or test the loading itself with `t.Setenv` or `ConfigLookup`.

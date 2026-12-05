@@ -1,0 +1,208 @@
+---
+name: nexgo-app
+description: Build, extend and test Go web APIs with the NexGo framework (github.com/riteshsaxena/nexgo). Use when a project imports nexgo, or the user asks to add a module, controller, endpoint, DTO, validation, guard/auth, interceptor, middleware, config, OpenAPI docs or HTTP tests to a NexGo app, or to start a new NexGo service.
+---
+
+# Building apps with NexGo
+
+NexGo apps are made of **modules**. A module registers **providers** (services
+and repositories, built by constructor injection) and **controllers** (which
+declare routes). Handlers receive a typed, validated input struct and return
+`(T, error)`. All wiring happens at startup, so wiring mistakes show up as
+errors from `nexgo.Create` or `app.Init()`, never at request time.
+
+Look up exact signatures in [reference/api.md](reference/api.md). Recipes for
+guards, interceptors, pipes, filters, middleware, config, OpenAPI and tests
+are in [reference/recipes.md](reference/recipes.md).
+
+## Workflow for adding a feature
+
+1. **Create a package per feature** (`orders/`) with these files:
+   - `orders.dto.go`: input and output structs
+   - `orders.service.go`: business logic
+   - `orders.repository.go`: storage, behind an interface
+   - `orders.controller.go`: routes
+   - `orders.module.go`: the module definition
+2. **Write the DTOs.** Tag where each input field comes from and how to validate it.
+3. **Write providers as constructors.** Their parameters are their dependencies.
+4. **Write the controller.** It's a constructor plus a `Routes(r *nexgo.Router)` method.
+5. **Declare the module.** Export what other modules need, and import the module from the root module.
+6. **Test it** with `nexgotest`, and make sure `app.Init()` succeeds.
+7. **Run `go vet ./...` and `go test ./...`.**
+
+## The pieces
+
+```go
+// orders.dto.go
+type Order struct {
+	ID       int    `json:"id"`
+	Customer string `json:"customer"`
+	Total    int64  `json:"total"`
+	Status   string `json:"status"`
+}
+
+type CreateOrderDto struct {
+	Customer string `json:"customer" validate:"required,min=2,max=100"`
+	Total    int64  `json:"total"    validate:"min=1"`
+}
+
+type OrderIDParam struct {
+	ID int `param:"id" validate:"min=1"`
+}
+
+type ListOrdersQuery struct {
+	Status string `query:"status" validate:"omitempty,oneof=open paid shipped"`
+	Page   int    `query:"page"  default:"1"  validate:"min=1"`
+	Limit  int    `query:"limit" default:"20" validate:"min=1,max=100"`
+	Since  *time.Time `query:"since"` // optional: nil when absent
+}
+```
+
+```go
+// orders.repository.go: depend on interfaces so tests can swap them
+type OrderRepository interface {
+	Get(ctx context.Context, id int) (Order, bool, error)
+	Create(ctx context.Context, o Order) (Order, error)
+}
+
+func NewMemoryOrderRepository() *MemoryOrderRepository { ... }
+```
+
+```go
+// orders.service.go
+type OrdersService struct{ repo OrderRepository }
+
+func NewOrdersService(repo OrderRepository) *OrdersService { return &OrdersService{repo: repo} }
+
+func (s *OrdersService) FindOne(ctx context.Context, id int) (Order, error) {
+	o, ok, err := s.repo.Get(ctx, id)
+	if err != nil {
+		return Order{}, err // becomes a logged 500
+	}
+	if !ok {
+		return Order{}, nexgo.NotFound("order not found") // becomes a 404 JSON error
+	}
+	return o, nil
+}
+```
+
+```go
+// orders.controller.go
+type OrdersController struct{ orders *OrdersService }
+
+func NewOrdersController(orders *OrdersService) *OrdersController {
+	return &OrdersController{orders: orders}
+}
+
+func (c *OrdersController) Routes(r *nexgo.Router) {
+	r.Prefix("/orders")
+	r.Get("/:id", nexgo.Handle(c.findOne), nexgo.Returns(404, nexgo.ErrorBody{}))
+	r.Post("/", nexgo.Handle(c.create), nexgo.Guards(auth.NewAuthGuard)) // POST answers 201
+}
+
+func (c *OrdersController) findOne(ctx *nexgo.Ctx, p OrderIDParam) (Order, error) {
+	return c.orders.FindOne(ctx.Context(), p.ID)
+}
+
+func (c *OrdersController) create(ctx *nexgo.Ctx, dto CreateOrderDto) (Order, error) {
+	return c.orders.Create(ctx.Context(), dto)
+}
+```
+
+```go
+// orders.module.go
+var Module = nexgo.Module(nexgo.ModuleOptions{
+	Name:        "OrdersModule",
+	Controllers: []any{NewOrdersController},
+	Providers: []any{
+		NewOrdersService,
+		nexgo.Provide[OrderRepository](NewMemoryOrderRepository), // bind an implementation to the interface
+	},
+	Exports: []any{NewOrdersService}, // visible to modules that import this one
+})
+```
+
+```go
+// main.go
+var AppModule = nexgo.Module(nexgo.ModuleOptions{
+	Name:    "AppModule",
+	Imports: []*nexgo.ModuleDef{nexgo.ConfigModule[config.Config](nexgo.EnvFiles(".env")), orders.Module},
+})
+
+// NewApp holds all global setup so main and tests share it.
+func NewApp(opts ...nexgo.Option) (*nexgo.App, error) {
+	app, err := nexgo.Create(AppModule, opts...)
+	if err != nil {
+		return nil, err
+	}
+	app.SetGlobalPrefix("/api")
+	app.Use(nexgo.RequestID(), nexgo.RequestLogger())
+	return app, nil
+}
+```
+
+## Handler shapes
+
+| Shape | Wrap with | Use for |
+|---|---|---|
+| `func(*nexgo.Ctx, In) (Out, error)` | `nexgo.Handle(fn)` | Typed input: bound, converted, validated |
+| `func(*nexgo.Ctx) (Out, error)` | `nexgo.Respond(fn)` | No input |
+| `func(*nexgo.Ctx) error` | nothing | Writing the response yourself (`c.JSON`, `c.Text`, `c.Blob`, `c.NoContent`) |
+| `http.Handler`, `http.HandlerFunc` | nothing | Existing `net/http` code |
+
+- **Results:** `Out` is written as JSON, a `string` as `text/plain`, and `[]byte` as `application/octet-stream`. A type with `Respond(c, status) error` writes itself.
+- **Status:** the default is `201` for POST and `200` otherwise. Change it with `nexgo.HTTPCode(204)`. A 204 sends no body.
+- **Errors:** return `nexgo.NotFound(msg)`, `nexgo.BadRequest`, `Unauthorized`, `Forbidden`, `Conflict`, `UnprocessableEntity`, `TooManyRequests`, or `nexgo.NewHTTPError(status, msg)`. They become `{"statusCode":404,"message":"...","error":"Not Found"}`. Any other error becomes a logged 500 with a generic message.
+
+## Input tags
+
+| Tag | Source |
+|---|---|
+| `param:"id"` | path `:id` |
+| `query:"page"` | query string. Slices collect repeated keys (`?id=1&id=2`). |
+| `header:"X-Trace-Id"` | request header |
+| *(none)* | JSON body, matched by `json` tag. Matching is **case-sensitive**, and unknown keys are ignored. |
+| `default:"20"` | used when the value is missing or empty |
+| `validate:"..."` | `required`, `omitempty`, `min=`, `max=`, `len=`, `email`, `url`, `uuid`, `oneof=a b` |
+
+- **Field types:** string, bool, ints, uints, floats, `time.Duration`, any `encoding.TextUnmarshaler` (`time.Time`, UUIDs), pointers to these (optional, so `nil` when absent), and slices of these for `query`.
+- **Validation errors** are collected and returned together as a 400 with a `message` list.
+- **Nested structs**, `*struct`, `[]struct` and `[]*struct` are validated recursively.
+- **Custom checks:** give the DTO a `Validate() error` method, or use a pipe.
+
+## Rules that prevent most mistakes
+
+- **Never keep `*nexgo.Ctx`** after the handler returns: it's pooled. Copy values before starting goroutines, and use `ctx.Context()` for cancellation.
+- **Do all global setup** (`SetGlobalPrefix`, `Use`, `UseGlobal*`) after `Create` and before `Init`/`Listen`/the first request. Calling them later panics.
+- **Providers, guards and interceptors are singletons** shared by concurrent requests. Keep them stateless, or protect their state with locks.
+- **Per-request data** (the current user) goes in `c.Set("user", u)`, read with `nexgo.Local[*User](c, "user")`.
+- **Global enhancers and global middleware** get dependencies from the **root** module. Controller- and route-level ones get them from the controller's module.
+- **Provider visibility:** a module sees its own providers, its imports' exports, and global modules' exports. A "can't resolve dependencies" error names the constructor, the missing argument and its index, and the module. Fix it by registering the provider, exporting it, or importing its module.
+- **Interface tokens:** `nexgo.Provide[Iface](ctor)` registers under the interface. Consumers must take the interface type, not the concrete type.
+- **`nexgo.Override[T]`** must use the exact registered token (`UserRepository` vs `*MemoryRepo`, `*Config` vs `Config`). An unknown token makes `Create` fail.
+- **The body cannot set** `param`, `query` or `header` fields. Don't rely on it.
+- **CORS** with `AllowCredentials: true` needs explicit `Origins`; otherwise it panics at startup.
+- **Bodies over 4 MiB get 413.** Change the limit with `nexgo.WithMaxBodySize(n)`, or per route with `nexgo.BodyLimit(n)`.
+
+## Verify your work
+
+```go
+func TestOrders(t *testing.T) {
+	app, err := NewApp(nexgo.WithLogger(slog.New(slog.DiscardHandler)), nexgo.WithQuietRoutes(),
+		nexgo.Override(&config.Config{Port: 3000}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := nexgotest.New(t, app) // runs Init: route and validation-tag errors fail here
+
+	api.Get("/api/orders/1").ExpectStatus(404)
+	api.Post("/api/orders", orders.CreateOrderDto{Customer: "Ada", Total: 500}).
+		Bearer("test-token").
+		ExpectStatus(201).
+		ExpectJSON(`{"id":1,"customer":"Ada","total":500,"status":"open"}`)
+}
+```
+
+Then run `go vet ./...` and `go test ./...`. Check `app.Routes()` or the
+startup "Mapped route" logs to confirm paths. With `nexgo.WithOpenAPI`, open
+`/docs` to see the API as clients will.

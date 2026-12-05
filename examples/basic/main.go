@@ -2,13 +2,14 @@
 //
 //	go run ./examples/basic
 //	curl localhost:3000/api/users
+//	open http://localhost:3000/docs    # interactive API docs
 //	curl -X POST localhost:3000/api/users -H 'Authorization: Bearer admin-secret' \
 //	     -H 'Content-Type: application/json' -d '{"name":"Grace","email":"grace@example.com"}'
 package main
 
 import (
 	"log"
-	"os"
+	"strconv"
 	"time"
 
 	"github.com/riteshsaxena/nexgo"
@@ -36,16 +37,19 @@ func (ResponseTime) Intercept(c *nexgo.Ctx, next nexgo.CallHandler) (any, error)
 	return res, err
 }
 
-func AppModule(cfg config.Config) *nexgo.ModuleDef {
-	return nexgo.Module(nexgo.ModuleOptions{
-		Name:        "AppModule",
-		Imports:     []*nexgo.ModuleDef{config.ForRoot(cfg), users.Module},
-		Controllers: []any{NewHealthController},
-	})
-}
+var AppModule = nexgo.Module(nexgo.ModuleOptions{
+	Name:        "AppModule",
+	Imports:     []*nexgo.ModuleDef{config.Module, users.Module},
+	Controllers: []any{NewHealthController},
+})
 
-func NewApp(cfg config.Config, opts ...nexgo.Option) (*nexgo.App, error) {
-	app, err := nexgo.Create(AppModule(cfg), opts...)
+func NewApp(opts ...nexgo.Option) (*nexgo.App, error) {
+	opts = append([]nexgo.Option{nexgo.WithOpenAPI(nexgo.OpenAPIOptions{
+		Title:           "NexGo example",
+		Version:         "1.0.0",
+		SecuritySchemes: map[string]nexgo.SecurityScheme{"bearer": nexgo.BearerAuth("")},
+	})}, opts...)
+	app, err := nexgo.Create(AppModule, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -56,20 +60,13 @@ func NewApp(cfg config.Config, opts ...nexgo.Option) (*nexgo.App, error) {
 }
 
 func main() {
-	cfg := config.Config{Port: env("PORT", "3000"), AdminToken: "admin-secret", UserToken: "user-secret"}
-	app, err := NewApp(cfg)
+	app, err := NewApp()
 	if err != nil {
 		log.Fatal(err)
 	}
+	cfg := nexgo.MustGet[*config.Config](app)
 	app.Use(nexgo.RequestLogger())
-	if err := app.Listen(":" + cfg.Port); err != nil {
+	if err := app.Listen(":" + strconv.Itoa(cfg.Port)); err != nil {
 		log.Fatal(err)
 	}
-}
-
-func env(k, def string) string {
-	if v := os.Getenv(k); v != "" {
-		return v
-	}
-	return def
 }

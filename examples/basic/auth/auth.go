@@ -20,6 +20,10 @@ type AuthGuard struct {
 
 func NewAuthGuard(cfg *config.Config) *AuthGuard { return &AuthGuard{cfg: cfg} }
 
+// OpenAPISecurity documents every route this guard protects as requiring the
+// "bearer" scheme.
+func (g *AuthGuard) OpenAPISecurity() string { return "bearer" }
+
 func (g *AuthGuard) CanActivate(c *nexgo.Ctx) (bool, error) {
 	token, ok := strings.CutPrefix(c.Header("Authorization"), "Bearer ")
 	if !ok {

@@ -1,6 +1,7 @@
 package nexgo
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http/httptest"
@@ -124,5 +125,72 @@ func TestWideRouterUsesIndex(t *testing.T) {
 		if r := rt.find("GET", tc.path, &ps); r == nil || r.path != tc.want {
 			t.Errorf("%s: got %v want %s", tc.path, r, tc.want)
 		}
+	}
+}
+
+func TestOverrideOfUnregisteredTypeFails(t *testing.T) {
+	root := Module(ModuleOptions{Providers: []any{NewDB}})
+	if _, err := Create(root, append(quiet, Override(&DB{}))...); err != nil {
+		t.Fatalf("valid override rejected: %v", err)
+	}
+	_, err := Create(root, append(quiet, Override(DB{}))...) // DB, not *DB
+	if err == nil || !strings.Contains(err.Error(), "Override[nexgo.DB]: no provider") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+type tagMW struct {
+	db     *DB
+	tag    string
+	inited bool
+}
+
+func (m *tagMW) Wrap(next HandlerFunc) HandlerFunc {
+	return func(c *Ctx) error {
+		c.Response().Header().Add("X-MW", m.tag+":"+m.db.name)
+		return next(c)
+	}
+}
+func (m *tagMW) OnModuleInit(context.Context) error { m.inited = true; return nil }
+
+func TestMiddlewareDependencyInjection(t *testing.T) {
+	var routeMW *tagMW
+	ctrl := ctrlFunc(func(r *Router) {
+		r.Use(func(db *DB) *tagMW { return &tagMW{db: db, tag: "ctrl"} })
+		r.Get("/", func(c *Ctx) error { return c.Text(200, "ok") },
+			Middlewares(func(db *DB) Middleware { // constructor returning a Middleware
+				return func(next HandlerFunc) HandlerFunc {
+					return func(c *Ctx) error { c.Response().Header().Add("X-MW", "fn:"+db.name); return next(c) }
+				}
+			}, func(db *DB) *tagMW { routeMW = &tagMW{db: db, tag: "route"}; return routeMW }))
+	})
+	app := mustApp(t, Module(ModuleOptions{Providers: []any{NewDB}, Controllers: []any{func() ctrlFunc { return ctrl }}}))
+	app.Use(func(db *DB) *tagMW { return &tagMW{db: db, tag: "global"} }, RequestID)
+	rec := serveReq(app, httptest.NewRequest("GET", "/", nil))
+	if got := strings.Join(rec.Header().Values("X-MW"), ","); got != "global:main,ctrl:main,fn:main,route:main" {
+		t.Fatalf("middleware order/deps: %q", got)
+	}
+	if rec.Header().Get("X-Request-Id") == "" {
+		t.Fatal("RequestID passed as a constructor did not run")
+	}
+	if !routeMW.inited {
+		t.Fatal("constructor-built middleware did not get OnModuleInit")
+	}
+
+	// A middleware type registered as a provider is the singleton.
+	shared := &tagMW{db: &DB{name: "p"}, tag: "provider"}
+	ctrl2 := ctrlFunc(func(r *Router) {
+		r.Get("/", func(c *Ctx) error { return nil }, Middlewares(func(*DB) *tagMW { return &tagMW{tag: "new"} }))
+	})
+	app = mustApp(t, Module(ModuleOptions{Providers: []any{NewDB, Value(shared)}, Controllers: []any{func() ctrlFunc { return ctrl2 }}}))
+	if got := serveReq(app, httptest.NewRequest("GET", "/", nil)).Header().Get("X-MW"); got != "provider:p" {
+		t.Fatalf("got %q", got)
+	}
+
+	// Something that is neither middleware nor a constructor fails at Init.
+	app = mustApp(t, Module(ModuleOptions{}))
+	app.Use(42)
+	if err := app.Init(); err == nil || !strings.Contains(err.Error(), "global middleware") {
+		t.Fatalf("got %v", err)
 	}
 }

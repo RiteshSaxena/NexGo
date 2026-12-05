@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 	"unsafe"
 )
 
@@ -52,7 +53,10 @@ type binder struct {
 	hasBody bool
 }
 
-var textUnmarshaler = reflect.TypeFor[encoding.TextUnmarshaler]()
+var (
+	textUnmarshaler = reflect.TypeFor[encoding.TextUnmarshaler]()
+	durationType    = reflect.TypeFor[time.Duration]()
+)
 
 func compileBinder(t reflect.Type) (*binder, error) {
 	if t.Kind() != reflect.Struct {
@@ -170,6 +174,13 @@ func setterFor(t reflect.Type) (func(unsafe.Pointer, string) error, error) {
 			}
 			*(*unsafe.Pointer)(p) = v.UnsafePointer()
 			return nil
+		}, nil
+	}
+	if t == durationType { // "5s", "1h30m"
+		return func(p unsafe.Pointer, s string) error {
+			d, err := time.ParseDuration(s)
+			*(*time.Duration)(p) = d
+			return err
 		}, nil
 	}
 	if reflect.PointerTo(t).Implements(textUnmarshaler) {

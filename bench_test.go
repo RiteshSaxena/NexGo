@@ -27,7 +27,7 @@ type benchCreate struct {
 	Email string `json:"email" validate:"required,email"`
 }
 
-func benchApp(b *testing.B) *App {
+func benchApp(b testing.TB) *App {
 	ctrl := ctrlFunc(func(r *Router) {
 		r.Prefix("/api")
 		r.Get("/ping", func(c *Ctx) error { return c.Text(200, "pong") })

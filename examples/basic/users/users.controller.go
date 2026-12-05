@@ -17,13 +17,14 @@ func NewUsersController(users *UsersService) *UsersController {
 func (c *UsersController) Routes(r *nexgo.Router) {
 	r.Prefix("/users")
 
-	r.Get("/", nexgo.Handle(c.findAll))
-	r.Get("/:id", nexgo.Handle(c.findOne))
+	r.Get("/", nexgo.Handle(c.findAll), nexgo.Summary("List users"))
+	r.Get("/:id", nexgo.Handle(c.findOne), nexgo.Summary("Get a user"), nexgo.Returns(404, nexgo.ErrorBody{}))
 
 	r.Group("", func(admin *nexgo.Router) {
 		admin.UseGuards(auth.NewAuthGuard, auth.RolesGuard)
-		admin.Post("/", nexgo.Handle(c.create), auth.Roles("admin"))
-		admin.Delete("/:id", nexgo.Handle(c.remove), auth.Roles("admin"), nexgo.HTTPCode(204))
+		admin.Post("/", nexgo.Handle(c.create), auth.Roles("admin"), nexgo.Summary("Create a user"))
+		admin.Delete("/:id", nexgo.Handle(c.remove), auth.Roles("admin"), nexgo.HTTPCode(204),
+			nexgo.Summary("Delete a user"), nexgo.Returns(404, nexgo.ErrorBody{}))
 	})
 }
 

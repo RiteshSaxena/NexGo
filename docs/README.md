@@ -11,15 +11,18 @@ New to NexGo? Start with **[Getting started](getting-started.md)**.
 5. [Request pipeline](pipeline.md): middleware, guards, interceptors, pipes, route metadata, execution order.
 6. [Error handling](errors.md): `HTTPError`, the default error response, exception filters, panics.
 7. [The application](application.md): options, global setup, serving, TLS, graceful shutdown, logging.
-8. [Testing](testing.md): HTTP tests, replacing dependencies, testing modules in isolation.
-9. [Performance](performance.md): benchmarks, how NexGo stays fast, guidelines.
+8. [Configuration](configuration.md): typed config from environment variables and `.env` files.
+9. [OpenAPI and API docs](openapi.md): the generated OpenAPI 3.1 document and interactive docs page.
+10. [Testing](testing.md): fluent HTTP assertions, replacing dependencies, testing modules in isolation.
+11. [Performance](performance.md): benchmarks, how NexGo stays fast, guidelines.
 
 ## Example
 
-[`examples/basic`](../examples/basic) is a complete application showing a
-global configuration module, interface-bound repositories, an auth guard
-with injected dependencies, role checks via route metadata, validated input,
-a global interceptor, and tests that replace dependencies.
+[`examples/basic`](../examples/basic) is a complete application showing
+typed configuration, interface-bound repositories, an auth guard with
+injected dependencies, role checks via route metadata, validated input, a
+global interceptor, generated API docs, and tests that replace
+dependencies.
 
 ## API reference
 

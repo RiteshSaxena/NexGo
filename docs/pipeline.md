@@ -33,9 +33,10 @@ single function call.
 | Controller or group | `r.Use` | `r.UseGuards` | `r.UseInterceptors` | `r.UsePipes` | `r.UseFilters` |
 | Single route | `nexgo.Middlewares` | `nexgo.Guards` | `nexgo.Interceptors` | `nexgo.Pipes` | `nexgo.Filters` |
 
-## Injecting dependencies into guards, interceptors, pipes and filters
+## Injecting dependencies
 
-Each of these can be given in three forms:
+Middleware, guards, interceptors, pipes and filters can each be given in
+three forms:
 
 ```go
 r.UseGuards(
@@ -74,13 +75,25 @@ r.Get("/admin", h, nexgo.Guards(RoleGuard("admin")))
 r.Get("/staff", h, nexgo.Guards(RoleGuard("staff"))) // a separate guard
 ```
 
-Middleware has no constructor form. Build middleware that needs
-dependencies in `main`, after `Create`:
+For middleware, the constructor returns either a `nexgo.Middleware` or a
+type with a `Wrap` method (`nexgo.MiddlewareHandler`):
 
 ```go
-app, _ := nexgo.Create(AppModule)
-limiter := nexgo.MustGet[*ratelimit.Limiter](app)
-app.Use(RateLimit(limiter))
+type RateLimit struct{ store *redis.Client }
+
+func NewRateLimit(store *redis.Client) *RateLimit { return &RateLimit{store: store} }
+
+func (m *RateLimit) Wrap(next nexgo.HandlerFunc) nexgo.HandlerFunc {
+	return func(c *nexgo.Ctx) error {
+		if !m.allow(c) {
+			return nexgo.NewHTTPError(429, "slow down")
+		}
+		return next(c)
+	}
+}
+
+app.Use(NewRateLimit)            // dependencies from the root module
+r.Use(NewRateLimit)              // or from the controller's module
 ```
 
 ## Middleware

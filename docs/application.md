@@ -46,7 +46,8 @@ panics, so a misplaced call fails loudly instead of being ignored.
 | `nexgo.WithShutdownTimeout(d)` | 10s | How long graceful shutdown may take. |
 | `nexgo.WithServer(func(*http.Server))` | | Adjust the server `Listen` creates (timeouts, limits). |
 | `nexgo.WithQuietRoutes()` | routes logged | Skips the "Mapped route" log lines. |
-| `nexgo.Override[T](value)` | | Replaces a provider (see [Testing](testing.md)). |
+| `nexgo.WithOpenAPI(nexgo.OpenAPIOptions{...})` | off | Serves a generated OpenAPI 3.1 document and docs page (see [OpenAPI](openapi.md)). |
+| `nexgo.Override[T](value)` | | Replaces a provider (see [Testing](testing.md)). `Create` fails if no module registers `T`. |
 
 ### Custom JSON codec
 
@@ -71,7 +72,7 @@ app, _ := nexgo.Create(AppModule, nexgo.WithJSONCodec(sonicCodec{}))
 | Method | |
 |---|---|
 | `SetGlobalPrefix(prefix)` | Prefixes every route, such as `/api/v1`. |
-| `Use(middleware...)` | Global middleware. Runs for every request, including 404s. |
+| `Use(middleware...)` | Global middleware. Runs for every request, including 404s. Accepts constructors, like guards. |
 | `UseGlobalGuards(...)` | Guards for every route. |
 | `UseGlobalInterceptors(...)` | Interceptors for every route. |
 | `UseGlobalPipes(...)` | Pipes for every typed route. |

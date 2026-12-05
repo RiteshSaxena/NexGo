@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -58,6 +59,9 @@ func (c *container) build(root *ModuleDef) (*moduleInst, error) {
 	}
 	rootInst, err := c.register(root, nil)
 	if err != nil {
+		return nil, err
+	}
+	if err := c.checkOverrides(); err != nil {
 		return nil, err
 	}
 	for _, m := range c.ordered {
@@ -281,6 +285,29 @@ func (c *container) lookup(m *moduleInst, t reflect.Type) *providerInst {
 		}
 	}
 	return nil
+}
+
+// checkOverrides rejects overrides that match no registered provider: a typo
+// or a wrong type (T vs *T) would otherwise silently use the real dependency.
+func (c *container) checkOverrides() error {
+	var missing []string
+	for tok := range c.overrides {
+		found := false
+		for _, m := range c.modules {
+			if _, ok := m.providers[tok]; ok {
+				found = true
+				break
+			}
+		}
+		if !found {
+			missing = append(missing, tok.String())
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	slices.Sort(missing)
+	return fmt.Errorf("nexgo: Override[%s]: no provider of that type is registered in any module", strings.Join(missing, "], Override["))
 }
 
 func (c *container) resolve(p *providerInst) error {
