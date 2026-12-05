@@ -2,11 +2,14 @@ package nexgo
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -375,5 +378,288 @@ func TestFromHTTPLateStartIsDropped(t *testing.T) {
 	<-started
 	if lateRan.Load() {
 		t.Fatal("handler ran after the middleware had already responded")
+	}
+}
+
+// =====================================================================
+// Regression tests for the second review (post-v0.1.0 main).
+
+// --- Errors from behind FromHTTP(http.TimeoutHandler) still reach the filters.
+
+func timeoutMW() Middleware {
+	return FromHTTP(func(h http.Handler) http.Handler { return http.TimeoutHandler(h, time.Second, "timeout") })
+}
+
+func TestFromHTTPTimeoutKeepsErrorResponses(t *testing.T) {
+	ctrl := ctrlFunc(func(r *Router) {
+		r.Get("/only-get", func(c *Ctx) error { return c.Text(200, "ok") })
+		r.Get("/missing", func(c *Ctx) error { return NotFound("no such thing") }, Middlewares(timeoutMW()))
+	})
+	app := mustApp(t, Module(ModuleOptions{Controllers: []any{func() ctrlFunc { return ctrl }}}))
+	app.Use(timeoutMW())
+	for _, tc := range []struct{ method, path, want string }{
+		{"GET", "/nope", `404 {"statusCode":404,"message":"Cannot GET /nope","error":"Not Found"}`},
+		{"POST", "/only-get", `405 {"statusCode":405,"message":"Method Not Allowed","error":"Method Not Allowed"}`},
+		{"GET", "/missing", `404 {"statusCode":404,"message":"no such thing","error":"Not Found"}`},
+		{"GET", "/only-get", `200 ok`},
+	} {
+		code, body := call(t, app, tc.method, tc.path, "")
+		if got := strconv.Itoa(code) + " " + body; got != tc.want {
+			t.Errorf("%s %s: got %s, want %s", tc.method, tc.path, got, tc.want)
+		}
+	}
+}
+
+// --- Streaming and upgrades work behind any FromHTTP middleware.
+
+func TestFromHTTPKeepsFlushAndHijack(t *testing.T) {
+	passThrough := FromHTTP(func(h http.Handler) http.Handler { return h })
+	ctrl := ctrlFunc(func(r *Router) {
+		r.Get("/stream", func(c *Ctx) error {
+			c.Response().Write([]byte("data: 1\n\n"))
+			return http.NewResponseController(c.Response()).Flush()
+		})
+		r.Get("/upgrade", func(c *Ctx) error {
+			conn, buf, err := http.NewResponseController(c.Response()).Hijack()
+			if err != nil {
+				return err
+			}
+			defer conn.Close()
+			buf.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nhijacked")
+			return buf.Flush()
+		})
+	})
+	app := mustApp(t, Module(ModuleOptions{Controllers: []any{func() ctrlFunc { return ctrl }}}))
+	app.Use(passThrough)
+
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest("GET", "/stream", nil))
+	if !rec.Flushed || rec.Body.String() != "data: 1\n\n" {
+		t.Fatalf("flush: flushed=%v body=%q", rec.Flushed, rec.Body)
+	}
+
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+	res, err := http.Get(srv.URL + "/upgrade")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if string(body) != "hijacked" {
+		t.Fatalf("hijack: %d %q", res.StatusCode, body)
+	}
+}
+
+// --- Middleware outside a FromHTTP layer still sees the route and response.
+
+func TestFromHTTPCopiesRouteBack(t *testing.T) {
+	var gotPath, gotID string
+	var gotSize int64
+	var gotStatus int
+	ctrl := ctrlFunc(func(r *Router) {
+		r.Get("/users/:id", func(c *Ctx) error { return c.Text(201, "hello") })
+	})
+	app := mustApp(t, Module(ModuleOptions{Controllers: []any{func() ctrlFunc { return ctrl }}}))
+	app.Use(func(next HandlerFunc) HandlerFunc {
+		return func(c *Ctx) error {
+			err := next(c)
+			gotPath, gotID, gotSize, gotStatus = c.RoutePath(), c.Param("id"), c.rw.size, c.StatusCode()
+			return err
+		}
+	}, FromHTTP(func(h http.Handler) http.Handler { return h }))
+	call(t, app, "GET", "/users/7", "")
+	if gotPath != "/users/:id" || gotID != "7" || gotSize != 5 || gotStatus != 201 {
+		t.Fatalf("outer middleware saw path=%q id=%q size=%d status=%d", gotPath, gotID, gotSize, gotStatus)
+	}
+}
+
+// --- Serve returns (after shutdown hooks) when the server is closed directly.
+
+func TestServeReturnsWhenServerClosedExternally(t *testing.T) {
+	var done atomic.Bool
+	srvCh := make(chan *http.Server, 1)
+	app := mustApp(t, Module(ModuleOptions{Providers: []any{func() *slowShutdown { return &slowShutdown{&done} }}}),
+		WithServer(func(s *http.Server) { srvCh <- s }))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- app.Serve(ln) }()
+	srv := <-srvCh
+	for { // wait until Serve is accepting
+		if c, err := net.Dial("tcp", ln.Addr().String()); err == nil {
+			c.Close()
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	srv.Close()
+	select {
+	case <-served:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve still blocked after the server was closed")
+	}
+	if !done.Load() {
+		t.Fatal("shutdown hooks did not run")
+	}
+}
+
+// --- Misconfigured inputs fail at startup instead of at request time.
+
+type badDefaultIn struct {
+	Page int `query:"page" default:"abc"`
+}
+type wrongParamIn struct {
+	OrgID string `param:"orgId"`
+}
+type nestedSourceIn struct {
+	Filter struct {
+		Status string `query:"status"`
+	}
+}
+type sliceDefaultIn struct {
+	Tags []string `query:"tag" default:"a,b"`
+	IDs  []int    `query:"id" default:"1, 2"`
+}
+
+func TestInputMisconfigurationFailsAtInit(t *testing.T) {
+	for name, tc := range map[string]struct {
+		path    string
+		handler any
+		want    string
+	}{
+		"bad default":   {"/x", Handle(func(c *Ctx, in badDefaultIn) (string, error) { return "", nil }), `default "abc" for page is not a valid int`},
+		"wrong param":   {"/orgs/:id", Handle(func(c *Ctx, in wrongParamIn) (string, error) { return "", nil }), `param:"orgId" but the path has no :orgId (it has :id)`},
+		"nested source": {"/x", Handle(func(c *Ctx, in nestedSourceIn) (string, error) { return "", nil }), `nexgo.nestedSourceIn.Filter: nested struct has query/param/header tags`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctrl := ctrlFunc(func(r *Router) { r.Get(tc.path, tc.handler) })
+			app := mustApp(t, Module(ModuleOptions{Controllers: []any{func() ctrlFunc { return ctrl }}}))
+			if err := app.Init(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want an error containing %q", err, tc.want)
+			}
+		})
+	}
+
+	// Slice defaults are comma-separated lists.
+	ctrl := ctrlFunc(func(r *Router) {
+		r.Get("/s", Handle(func(c *Ctx, in sliceDefaultIn) (sliceDefaultIn, error) { return in, nil }))
+	})
+	app := mustApp(t, Module(ModuleOptions{Controllers: []any{func() ctrlFunc { return ctrl }}}))
+	if code, body := call(t, app, "GET", "/s", ""); code != 200 || body != `{"Tags":["a","b"],"IDs":[1,2]}` {
+		t.Fatalf("slice defaults: %d %s", code, body)
+	}
+	if code, body := call(t, app, "GET", "/s?tag=z", ""); code != 200 || body != `{"Tags":["z"],"IDs":[1,2]}` {
+		t.Fatalf("slice override: %d %s", code, body)
+	}
+}
+
+// --- Config defaults are checked when the config is loaded.
+
+func TestConfigBadDefaultIsAProgrammingError(t *testing.T) {
+	type cfg struct {
+		Port int `env:"PORT" default:"http"`
+	}
+	_, err := LoadConfig[cfg](ConfigLookup(func(string) (string, bool) { return "", false }))
+	var ce *ConfigError
+	if err == nil || errors.As(err, &ce) || !strings.Contains(err.Error(), `default "http" for PORT is not a valid int`) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// --- .env inline comments.
+
+func TestEnvFileInlineComments(t *testing.T) {
+	path := t.TempDir() + "/.env"
+	os.WriteFile(path, []byte("A=one # note\nB=\"two # kept\" # note\nC='three'\nD=four#notacomment\n"), 0o600)
+	vals, err := readEnvFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vals["A"] != "one" || vals["B"] != "two # kept" || vals["C"] != "three" || vals["D"] != "four#notacomment" {
+		t.Fatalf("%q", vals)
+	}
+}
+
+// --- OpenAPI edge cases.
+
+type Status string
+
+func TestOpenAPIEdgeCases(t *testing.T) {
+	ctrl := ctrlFunc(func(r *Router) {
+		r.Post("/items:batch", func(c *Ctx) error { return nil })
+		r.Get("/files/*", Handle(func(c *Ctx, in struct {
+			Path string `param:"*"`
+		}) (string, error) {
+			return in.Path, nil
+		}))
+		r.Get("/status", Respond(func(c *Ctx) (Status, error) { return "ok", nil }))
+	})
+	app := mustApp(t, Module(ModuleOptions{Controllers: []any{func() ctrlFunc { return ctrl }}}))
+	raw, err := app.OpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkSpec(t, raw)
+	var doc oaDoc
+	json.Unmarshal(raw, &doc)
+	if op := doc.Paths["/items:batch"]; op == nil || op.Post == nil || len(op.Post.Parameters) != 0 {
+		t.Errorf("/items:batch documented as %v", keys(doc.Paths))
+	}
+	if op := doc.Paths["/files/{wildcard}"].Get; len(op.Parameters) != 1 || op.Parameters[0].Name != "wildcard" {
+		t.Errorf("wildcard params: %+v", op.Parameters)
+	}
+	if _, ok := doc.Paths["/status"].Get.Responses["200"].Content["application/json"]; !ok {
+		t.Errorf("named string result: %+v", doc.Paths["/status"].Get.Responses["200"])
+	}
+	if code, body := call(t, app, "GET", "/status", ""); code != 200 || body != `"ok"` {
+		t.Errorf("named string served as %d %s", code, body)
+	}
+}
+
+// --- app.OpenAPI() from a bootstrap hook must not deadlock.
+
+type specOnBoot struct {
+	app  **App
+	spec []byte
+}
+
+func (s *specOnBoot) OnApplicationBootstrap(context.Context) error {
+	var err error
+	s.spec, err = (*s.app).OpenAPI()
+	return err
+}
+
+func TestOpenAPIFromBootstrapHook(t *testing.T) {
+	var app *App
+	hook := &specOnBoot{app: &app}
+	ctrl := ctrlFunc(func(r *Router) { r.Get("/x", func(c *Ctx) error { return nil }) })
+	app = mustApp(t, Module(ModuleOptions{Providers: []any{Value(hook)}, Controllers: []any{func() ctrlFunc { return ctrl }}}))
+	done := make(chan error, 1)
+	go func() { done <- app.Init() }()
+	select {
+	case err := <-done:
+		if err != nil || !strings.Contains(string(hook.spec), `"/x"`) {
+			t.Fatalf("err=%v spec=%s", err, hook.spec)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("app.OpenAPI() inside OnApplicationBootstrap deadlocked")
+	}
+}
+
+// --- Spec and docs routes go through global guards like every other route.
+
+func TestOpenAPIRoutesUseGlobalGuards(t *testing.T) {
+	app := mustApp(t, Module(ModuleOptions{}), WithOpenAPI(OpenAPIOptions{}))
+	app.UseGlobalGuards(GuardFunc(func(c *Ctx) (bool, error) { return c.Header("X-Key") == "k", nil }))
+	if code, _ := call(t, app, "GET", "/openapi.json", ""); code != 403 {
+		t.Fatalf("unguarded spec: %d", code)
+	}
+	req := httptest.NewRequest("GET", "/docs", nil)
+	req.Header.Set("X-Key", "k")
+	if rec := serveReq(app, req); rec.Code != 200 {
+		t.Fatalf("guarded docs with key: %d", rec.Code)
 	}
 }

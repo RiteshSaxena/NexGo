@@ -186,6 +186,11 @@ func walkConfig(t reflect.Type, base uintptr, prefix string, out *[]configField)
 		if err != nil {
 			return fmt.Errorf("nexgo: config field %s.%s: %w", t, f.Name, err)
 		}
+		if cf.def != "" { // a bad default is a bug in the program, not in the environment
+			if err := cf.set(reflect.New(f.Type).UnsafePointer(), cf.def); err != nil {
+				return fmt.Errorf("nexgo: config field %s.%s: default %q for %s is not a valid %s", t, f.Name, cf.def, cf.name, cf.kind)
+			}
+		}
 		if tag := f.Tag.Get("validate"); tag != "" && tag != "-" {
 			for _, part := range strings.Split(tag, ",") {
 				switch part = strings.TrimSpace(part); part {
@@ -238,7 +243,8 @@ func (l *configLoader) source() (func(string) (string, bool), error) {
 
 // readEnvFile parses KEY=VALUE lines. Blank lines and # comments are skipped,
 // an optional "export " prefix is allowed, and values may be wrapped in
-// single or double quotes.
+// single or double quotes. A # preceded by whitespace starts a comment in an
+// unquoted value; inside quotes it is kept.
 func readEnvFile(path string) (map[string]string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -258,11 +264,32 @@ func readEnvFile(path string) (map[string]string, error) {
 		if !ok || k == "" {
 			return nil, fmt.Errorf("nexgo: %s:%d: expected KEY=VALUE", path, n)
 		}
-		v = strings.TrimSpace(v)
-		if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[len(v)-1] == v[0] {
-			v = v[1 : len(v)-1]
+		v, err := envValue(strings.TrimSpace(v))
+		if err != nil {
+			return nil, fmt.Errorf("nexgo: %s:%d: %s: %w", path, n, k, err)
 		}
 		vals[k] = v
 	}
 	return vals, sc.Err()
+}
+
+// envValue strips quotes and trailing comments from a .env value.
+func envValue(v string) (string, error) {
+	if v != "" && (v[0] == '"' || v[0] == '\'') {
+		end := strings.IndexByte(v[1:], v[0])
+		if end < 0 {
+			return "", errors.New("missing closing quote")
+		}
+		rest := strings.TrimSpace(v[end+2:])
+		if rest != "" && rest[0] != '#' {
+			return "", fmt.Errorf("unexpected %q after the closing quote", rest)
+		}
+		return v[1 : end+1], nil
+	}
+	for i := 1; i < len(v); i++ {
+		if v[i] == '#' && (v[i-1] == ' ' || v[i-1] == '\t') {
+			return strings.TrimSpace(v[:i]), nil
+		}
+	}
+	return v, nil
 }

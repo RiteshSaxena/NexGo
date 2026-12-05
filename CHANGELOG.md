@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Breaking changes
+
+- `CORS` panics when `AllowCredentials` is set without an explicit `Origins`
+  list. Previously it reflected any request origin with credentials allowed,
+  which let any site make credentialed requests.
+- `SetGlobalPrefix`, `Use` and the `UseGlobal...` methods panic when called
+  after `Init` (or `Listen`, `Serve`, or the first request). Previously such
+  calls were silently ignored.
+- `Use`, `Router.Use` and `Middlewares` take `...any`. Passing a
+  `[]Middleware` with `...` no longer compiles; pass the values directly or
+  convert the slice.
+- Misconfigured inputs are startup errors instead of silent request-time
+  failures: a `default` that doesn't convert to the field's type, a
+  `param` tag naming no parameter of the route path, and `param`/`query`/
+  `header` tags inside a non-embedded nested struct. Config fields with an
+  invalid `default` make `LoadConfig` return an error naming the field.
+
 ### Added
 
 - **OpenAPI 3.1 generation.** `WithOpenAPI` serves `/openapi.json` and an
@@ -24,23 +41,32 @@
 - MIT license.
 - `AGENTS.md` for contributors, and an Agent Skill for building NexGo apps
   (`skills/nexgo-app`).
+- `BodyLimit(n)` route option to override `WithMaxBodySize` per route.
+- Optional inputs: pointer fields (`*int`, `*time.Time`) tagged `param`,
+  `query` or `header` stay `nil` when the value is missing.
+- Query slices of any scalar or `TextUnmarshaler` type (`[]int`,
+  `[]uuid.UUID`), not only `[]string`.
+- Validation recurses into slices of struct pointers (`[]*Item`).
+- Automatic `204` replies to `OPTIONS` with an `Allow` header. `Allow` now
+  lists `HEAD` wherever `GET` is allowed, and `OPTIONS`.
+- Encoded slashes (`%2F`) stay inside a path segment, and param values are
+  unescaped.
+- Fuzz tests for the router, the binder and query parsing, and a CI workflow.
 
 ### Changed
 
 - `Override[T]` makes `Create` fail when no module registers `T`, instead
   of silently doing nothing.
-- `Use`, `Router.Use` and `Middlewares` take `...any`. Passing a
-  `[]Middleware` with `...` no longer compiles; pass the values directly or
-  convert the slice.
-
-### Breaking changes
-
-- `CORS` panics when `AllowCredentials` is set without an explicit `Origins`
-  list. Previously it reflected any request origin with credentials allowed,
-  which let any site make credentialed requests.
-- `SetGlobalPrefix`, `Use` and the `UseGlobal...` methods panic when called
-  after `Init` (or `Listen`, `Serve`, or the first request). Previously such
-  calls were silently ignored.
+- `FromHTTP` turns errors into responses inside the wrapped handler, so
+  net/http middleware (such as `http.TimeoutHandler`) sees and sends the
+  real error response. Middleware outside the `FromHTTP` layer sees the
+  matched route, params, status and size, but no longer the error value.
+- The OpenAPI spec and docs routes run through global guards,
+  interceptors and filters like every other route.
+- The docs page loads Swagger UI 5.36.0 with Subresource Integrity instead
+  of the floating `@5` tag.
+- `default` on a slice `query` field is a comma-separated list
+  (`default:"a,b"`); it used to be ignored.
 
 ### Fixed
 
@@ -68,20 +94,19 @@
 - Error responses are no longer dropped when the message contains invalid
   UTF-8 (such as a 404 for a malformed path). Invalid bytes are replaced
   with U+FFFD, and a failing custom codec falls back to a plain JSON error.
-
-### Added
-
-- `BodyLimit(n)` route option to override `WithMaxBodySize` per route.
-- Optional inputs: pointer fields (`*int`, `*time.Time`) tagged `param`,
-  `query` or `header` stay `nil` when the value is missing.
-- Query slices of any scalar or `TextUnmarshaler` type (`[]int`,
-  `[]uuid.UUID`), not only `[]string`.
-- Validation recurses into slices of struct pointers (`[]*Item`).
-- Automatic `204` replies to `OPTIONS` with an `Allow` header. `Allow` now
-  lists `HEAD` wherever `GET` is allowed, and `OPTIONS`.
-- Encoded slashes (`%2F`) stay inside a path segment, and param values are
-  unescaped.
-- Fuzz tests for the router, the binder and query parsing, and a CI workflow.
+- Errors behind `FromHTTP(http.TimeoutHandler)` (404, 405 and handler
+  errors) were sent as an empty `200`.
+- `Flush` and `Hijack` failed behind any `FromHTTP` middleware, breaking
+  server-sent events and WebSockets.
+- `Serve` hung when the `*http.Server` (from `WithServer`) was closed
+  directly; it now runs the shutdown hooks and returns.
+- `app.OpenAPI()` deadlocked when called from an `OnApplicationBootstrap`
+  hook.
+- OpenAPI: `/items:batch` was documented with a path parameter; a `*`
+  wildcard bound with `param:"*"` produced two parameters; named string
+  results (`type Status string`) were documented as `text/plain` though
+  they are sent as JSON.
+- `.env` files: `KEY=value # comment` kept the comment in the value.
 
 ### Performance
 

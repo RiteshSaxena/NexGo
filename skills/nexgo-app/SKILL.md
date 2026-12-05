@@ -162,19 +162,21 @@ func NewApp(opts ...nexgo.Option) (*nexgo.App, error) {
 | `query:"page"` | query string. Slices collect repeated keys (`?id=1&id=2`). |
 | `header:"X-Trace-Id"` | request header |
 | *(none)* | JSON body, matched by `json` tag. Matching is **case-sensitive**, and unknown keys are ignored. |
-| `default:"20"` | used when the value is missing or empty |
+| `default:"20"` | used when the value is missing or empty. On a slice `query` field: a comma list, `default:"a,b"`. |
 | `validate:"..."` | `required`, `omitempty`, `min=`, `max=`, `len=`, `email`, `url`, `uuid`, `oneof=a b` |
 
 - **Field types:** string, bool, ints, uints, floats, `time.Duration`, any `encoding.TextUnmarshaler` (`time.Time`, UUIDs), pointers to these (optional, so `nil` when absent), and slices of these for `query`.
 - **Validation errors** are collected and returned together as a 400 with a `message` list.
 - **Nested structs**, `*struct`, `[]struct` and `[]*struct` are validated recursively.
 - **Custom checks:** give the DTO a `Validate() error` method, or use a pipe.
+- **Source tags** (`param`, `query`, `header`) work on fields of the input struct or of embedded structs only, never inside a named nested struct field. `param` names must exist in the route path. Startup fails otherwise, as it does for a `default` that doesn't convert.
 
 ## Rules that prevent most mistakes
 
 - **Never keep `*nexgo.Ctx`** after the handler returns: it's pooled. Copy values before starting goroutines, and use `ctx.Context()` for cancellation.
 - **Do all global setup** (`SetGlobalPrefix`, `Use`, `UseGlobal*`) after `Create` and before `Init`/`Listen`/the first request. Calling them later panics.
 - **Providers, guards and interceptors are singletons** shared by concurrent requests. Keep them stateless, or protect their state with locks.
+- **Global guards also protect `/openapi.json` and `/docs`.** Make your auth guard skip them (check `c.RoutePath()`) if the docs should stay public.
 - **Per-request data** (the current user) goes in `c.Set("user", u)`, read with `nexgo.Local[*User](c, "user")`.
 - **Global enhancers and global middleware** get dependencies from the **root** module. Controller- and route-level ones get them from the controller's module.
 - **Provider visibility:** a module sees its own providers, its imports' exports, and global modules' exports. A "can't resolve dependencies" error names the constructor, the missing argument and its index, and the module. Fix it by registering the provider, exporting it, or importing its module.

@@ -33,11 +33,12 @@ type Router struct {
 }
 
 type routeDef struct {
-	method  string
-	path    string
-	handler any
-	group   *Router
-	cfg     routeConfig
+	method   string
+	path     string
+	absolute bool // path is used as is, without the global or group prefix
+	handler  any
+	group    *Router
+	cfg      routeConfig
 }
 
 type routeConfig struct {

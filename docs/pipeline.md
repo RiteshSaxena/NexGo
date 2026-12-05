@@ -168,6 +168,14 @@ can't interfere with later requests. If the middleware never calls the
 handler, or answers before the handler starts, the rest of the pipeline is
 skipped.
 
+Errors from the rest of the pipeline (404, 405, guard rejections, handler
+errors, panics) are turned into responses by the exception filters *inside*
+the wrapped handler, so the `net/http` middleware sees the real status and
+body. Middleware registered outside the `FromHTTP` layer still sees the
+matched route, params, status and response size, but not the error value.
+`http.Flusher`, `http.Hijacker` and `io.ReaderFrom` pass through, so
+server-sent events and WebSockets work behind it.
+
 The adapter allocates a little per request. Prefer native middleware on hot paths.
 
 ## Guards

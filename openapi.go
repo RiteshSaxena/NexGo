@@ -35,6 +35,8 @@ type OpenAPIOptions struct {
 	// DocsScriptURL and DocsStyleURL locate Swagger UI. Defaults load
 	// swagger-ui-dist 5 from jsDelivr; point them at your own copy for
 	// offline use or a strict Content-Security-Policy.
+	// The defaults are pinned to an exact version and loaded with
+	// Subresource Integrity, so a compromised CDN can't change them.
 	DocsScriptURL string
 	DocsStyleURL  string
 
@@ -79,8 +81,9 @@ type OpenAPISecurity interface {
 
 // WithOpenAPI generates an OpenAPI 3.1 document during Init and serves it,
 // with an interactive docs page. The paths are used as given: the global
-// prefix is not added. Generation errors (such as an unknown security
-// scheme) are returned from Init.
+// prefix is not added. Both routes run through global middleware, guards,
+// interceptors and filters like any other route. Generation errors (such as
+// an unknown security scheme) are returned from Init.
 func WithOpenAPI(opts OpenAPIOptions) Option {
 	return func(a *App) { a.openapiOpts = &opts }
 }
@@ -91,10 +94,19 @@ func WithOpenAPI(opts OpenAPIOptions) Option {
 //
 //	spec, err := app.OpenAPI()
 //	os.WriteFile("openapi.json", spec, 0o644)
+//
+// It can also be called from an OnApplicationBootstrap hook: routes are
+// compiled by then.
 func (a *App) OpenAPI() ([]byte, error) {
-	if err := a.Init(); err != nil {
-		return nil, err
+	if !a.routesReady.Load() {
+		if err := a.Init(); err != nil {
+			return nil, err
+		}
 	}
+	return a.generateSpec()
+}
+
+func (a *App) generateSpec() ([]byte, error) {
 	a.specOnce.Do(func() {
 		opts := OpenAPIOptions{}
 		if a.openapiOpts != nil {
@@ -445,26 +457,36 @@ func or(s, def string) string {
 	return s
 }
 
-var pathParamRe = regexp.MustCompile(`([:*])([^/]*)`)
-
 // oaPathTemplate turns /users/:id and /files/*path into /users/{id} and
-// /files/{path}.
+// /files/{path}. Like the router, only a ':' or '*' that starts a segment
+// marks a parameter: /items:batch is a static path.
 func oaPathTemplate(p string) string {
-	return pathParamRe.ReplaceAllStringFunc(p, func(m string) string {
-		name := m[1:]
-		if name == "" {
-			name = "wildcard"
+	segs := strings.Split(p, "/")
+	for i, s := range segs {
+		if s != "" && (s[0] == ':' || s[0] == '*') {
+			segs[i] = "{" + docParamName(s[1:]) + "}"
 		}
-		return "{" + name + "}"
-	})
+	}
+	return strings.Join(segs, "/")
 }
 
 func pathParamNames(p string) []string {
 	var out []string
-	for _, m := range pathParamRe.FindAllStringSubmatch(p, -1) {
-		out = append(out, or(m[2], "wildcard"))
+	for _, s := range strings.Split(p, "/") {
+		if s != "" && (s[0] == ':' || s[0] == '*') {
+			out = append(out, docParamName(s[1:]))
+		}
 	}
 	return out
+}
+
+// docParamName names an anonymous wildcard ("*" or "") "wildcard", both in
+// path templates and when an input binds it with param:"*".
+func docParamName(name string) string {
+	if name == "" || name == "*" {
+		return "wildcard"
+	}
+	return name
 }
 
 func (g *schemaGen) operation(rt docRoute) (*oaOperation, error) {
@@ -532,9 +554,10 @@ func (g *schemaGen) response(status int, t reflect.Type, noBody bool) *oaRespons
 	switch {
 	case t.Implements(reflect.TypeFor[Responder]()) || reflect.PointerTo(t).Implements(reflect.TypeFor[Responder]()):
 		return r // writes itself; the shape is unknown
-	case t.Kind() == reflect.String:
+	// Only the exact types: a named string or byte slice is sent as JSON.
+	case t == reflect.TypeFor[string]():
 		r.Content = map[string]oaMediaType{"text/plain": {Schema: &Schema{Type: "string"}}}
-	case t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8:
+	case t == reflect.TypeFor[[]byte]():
 		r.Content = map[string]oaMediaType{"application/octet-stream": {Schema: &Schema{Type: "string", Format: "binary"}}}
 	default:
 		r.Content = map[string]oaMediaType{"application/json": {Schema: g.schema(t)}}
@@ -815,6 +838,9 @@ func (g *schemaGen) params(t reflect.Type, op *oaOperation, seen map[string]bool
 				continue
 			}
 		}
+		if in == "path" {
+			name = docParamName(name)
+		}
 		ps := withRules(g.schema(f.Type), f)
 		if def := f.Tag.Get("default"); def != "" {
 			ps.Default = typedDefault(f.Type, def)
@@ -937,47 +963,68 @@ func ptr[T any](v T) *T { return &v }
 
 // --- Serving.
 
+// Swagger UI, pinned with Subresource Integrity hashes (from jsDelivr's
+// package metadata, which publishes base64 SHA-256 digests for SRI).
+const (
+	swaggerUIScript          = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.36.0/swagger-ui-bundle.js"
+	swaggerUIScriptIntegrity = "sha256-sWTFoiU15A2uCMACcWdKZ+Q37BlQmMVfzt+P+sesPIg="
+	swaggerUIStyle           = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.36.0/swagger-ui.css"
+	swaggerUIStyleIntegrity  = "sha256-frn1oSXkvJs/C3GGm2bRo9fFAfly9T1E75HCrmxb2l4="
+)
+
+// mountOpenAPI registers the spec and docs routes as ordinary routes, so
+// global middleware, guards, interceptors and filters apply to them.
 func (a *App) mountOpenAPI() error {
 	opts := *a.openapiOpts
-	spec, err := a.specForInit()
+	spec, err := a.generateSpec()
 	if err != nil {
 		return err
 	}
 	specPath := or(opts.SpecPath, "/openapi.json")
 	docsPath := or(opts.DocsPath, "/docs")
+	mount := func(path, contentType string, body []byte) error {
+		ct := []string{contentType}[:1:1]
+		rd := &routeDef{
+			method: http.MethodGet, path: path, absolute: true, group: &Router{},
+			handler: func(c *Ctx) error { return c.blob(http.StatusOK, ct, body) },
+			cfg:     routeConfig{doc: routeDoc{hidden: true}},
+		}
+		if err := a.compileRoute(a.root, "nexgo.OpenAPI", rd); err != nil {
+			return fmt.Errorf("nexgo: OpenAPI route %s: %w", path, err)
+		}
+		return nil
+	}
 	if specPath != "-" {
-		ct := []string{"application/json"}[:1:1]
-		if err := a.router.add(http.MethodGet, specPath, &route{path: specPath, handle: func(c *Ctx) error {
-			return c.blob(http.StatusOK, ct, spec)
-		}}); err != nil {
-			return fmt.Errorf("nexgo: OpenAPI spec path: %w", err)
+		if err := mount(specPath, "application/json", spec); err != nil {
+			return err
 		}
 	}
 	if docsPath != "-" {
 		if specPath == "-" {
 			return fmt.Errorf("nexgo: OpenAPI docs page needs SpecPath")
 		}
-		page := docsPage(or(opts.Title, "API"), specPath,
-			or(opts.DocsScriptURL, "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"),
-			or(opts.DocsStyleURL, "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css"))
-		ct := []string{"text/html; charset=utf-8"}[:1:1]
-		if err := a.router.add(http.MethodGet, docsPath, &route{path: docsPath, handle: func(c *Ctx) error {
-			return c.blob(http.StatusOK, ct, page)
-		}}); err != nil {
-			return fmt.Errorf("nexgo: OpenAPI docs path: %w", err)
+		script, scriptSRI := opts.DocsScriptURL, ""
+		if script == "" {
+			script, scriptSRI = swaggerUIScript, swaggerUIScriptIntegrity
+		}
+		style, styleSRI := opts.DocsStyleURL, ""
+		if style == "" {
+			style, styleSRI = swaggerUIStyle, swaggerUIStyleIntegrity
+		}
+		if err := mount(docsPath, "text/html; charset=utf-8", docsPage(or(opts.Title, "API"), specPath, script, scriptSRI, style, styleSRI)); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// specForInit generates the spec during Init (OpenAPI would deadlock
-// waiting for Init to finish).
-func (a *App) specForInit() ([]byte, error) {
-	a.specOnce.Do(func() { a.spec, a.specErr = generateOpenAPI(a.docs, *a.openapiOpts) })
-	return a.spec, a.specErr
-}
-
-func docsPage(title, specURL, scriptURL, styleURL string) []byte {
+func docsPage(title, specURL, scriptURL, scriptSRI, styleURL, styleSRI string) []byte {
+	sri := func(hash string) string {
+		if hash == "" {
+			return ""
+		}
+		return ` integrity="` + hash + `" crossorigin="anonymous"`
+	}
 	cfg, _ := json.Marshal(map[string]any{"url": specURL, "dom_id": "#docs", "deepLinking": true}, jsontext.EscapeForHTML(true))
 	return []byte(`<!doctype html>
 <html lang="en">
@@ -985,11 +1032,11 @@ func docsPage(title, specURL, scriptURL, styleURL string) []byte {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>` + html.EscapeString(title) + `</title>
-<link rel="stylesheet" href="` + html.EscapeString(styleURL) + `">
+<link rel="stylesheet" href="` + html.EscapeString(styleURL) + `"` + sri(styleSRI) + `>
 </head>
 <body>
 <div id="docs"></div>
-<script src="` + html.EscapeString(scriptURL) + `"></script>
+<script src="` + html.EscapeString(scriptURL) + `"` + sri(scriptSRI) + `></script>
 <script>window.ui = SwaggerUIBundle(` + string(cfg) + `);</script>
 </body>
 </html>

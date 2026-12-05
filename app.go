@@ -89,6 +89,7 @@ type App struct {
 type openapiState struct {
 	openapiOpts *OpenAPIOptions
 	docs        []docRoute
+	routesReady atomic.Bool
 	specOnce    sync.Once
 	spec        []byte
 	specErr     error
@@ -314,6 +315,7 @@ func (a *App) init() error {
 			}
 		}
 	}
+	a.routesReady.Store(true) // app.OpenAPI() works from here on, even inside Init
 	if a.openapiOpts != nil {
 		if err := a.mountOpenAPI(); err != nil {
 			return err
@@ -352,6 +354,9 @@ func (a *App) mountController(m *moduleInst, ctrl Controller) error {
 func (a *App) compileRoute(m *moduleInst, ctrlName string, rd *routeDef) error {
 	chain := rd.group.chain()
 	path := joinPath(a.globalPrefix, rd.group.fullPrefix(), rd.path)
+	if rd.absolute {
+		path = rd.path
+	}
 
 	// Order: global -> controller -> nested groups -> route. Filters run in
 	// the opposite order (most specific first).
@@ -425,6 +430,11 @@ func (a *App) compileRoute(m *moduleInst, ctrlName string, rd *routeDef) error {
 	if et, ok := rd.handler.(endpointTypes); ok {
 		inT, outT = et.types()
 	}
+	if inT != nil && inT.Kind() == reflect.Struct {
+		if err := checkParams(inT, path); err != nil {
+			return err
+		}
+	}
 	// Interceptors: first registered is outermost (global -> controller -> route).
 	for i := len(icpts) - 1; i >= 0; i-- {
 		ic, next := icpts[i], core
@@ -490,7 +500,7 @@ func (a *App) compileRoute(m *moduleInst, ctrlName string, rd *routeDef) error {
 		if err := a.router.add(method, path, rt); err != nil {
 			return err
 		}
-		if rd.method != "ALL" || (method != http.MethodHead && method != http.MethodOptions) {
+		if !doc.hidden && (rd.method != "ALL" || (method != http.MethodHead && method != http.MethodOptions)) {
 			a.docs = append(a.docs, docRoute{
 				method: method, path: path, controller: ctrlName, in: inT, out: outT,
 				raw: outT == nil, status: status, guarded: len(guards) > 0, security: security, doc: doc,
@@ -545,6 +555,31 @@ func resolveSet(a *App, m *moduleInst, mws, guards, icpts, pipes, filters []any)
 		return nil, err
 	}
 	return &rg, nil
+}
+
+// checkParams rejects param tags that name no parameter of the route path:
+// such a field would silently stay empty on every request.
+func checkParams(in reflect.Type, path string) error {
+	var have []string
+	for _, seg := range strings.Split(path, "/") {
+		if seg != "" && (seg[0] == ':' || seg[0] == '*') {
+			name := seg[1:]
+			if seg[0] == '*' && name == "" {
+				name = "*"
+			}
+			have = append(have, name)
+		}
+	}
+	for _, p := range paramNames(in) {
+		if !slices.Contains(have, p[1]) {
+			list := "none"
+			if len(have) > 0 {
+				list = ":" + strings.Join(have, ", :")
+			}
+			return fmt.Errorf("input field %s.%s has param:%q but the path has no :%s (it has %s)", in, p[0], p[1], p[1], list)
+		}
+	}
+	return nil
 }
 
 func compose(mws []Middleware, h HandlerFunc) HandlerFunc {
@@ -799,14 +834,15 @@ func (a *App) Serve(ln net.Listener) error {
 
 	select {
 	case err := <-errCh:
-		if errors.Is(err, http.ErrServerClosed) {
-			// Close was called elsewhere: wait for its hooks to finish.
-			<-a.closed
-			return a.shutdownErr
-		}
-		// The server failed: still run the shutdown hooks.
 		ctx, cancel := context.WithTimeout(context.Background(), a.shutdownTimeout)
 		defer cancel()
+		if errors.Is(err, http.ErrServerClosed) {
+			// Either app.Close is running (shutdown waits for it and returns
+			// its result) or the *http.Server was closed directly (shutdown
+			// runs the hooks now).
+			return a.shutdown(ctx, "")
+		}
+		// The server failed: still run the shutdown hooks.
 		return errors.Join(err, a.shutdown(ctx, ""))
 	case sig := <-sigCh:
 		a.logger.Info("shutdown signal received", "signal", sig.String())

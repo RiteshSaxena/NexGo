@@ -29,10 +29,19 @@ r.Get("/orgs/:orgId/orders", nexgo.Handle(c.list))
 | `param:"name"` | path parameter `:name` | |
 | `query:"name"` | query string | slice fields collect repeated keys (`?id=1&id=2`) |
 | `header:"Name"` | request header | |
-| `default:"value"` | used when the source value is missing or empty | works with `param`, `query` and `header` |
+| `default:"value"` | used when the source value is missing or empty | works with `param`, `query` and `header`; on a slice `query` field it is a comma-separated list (`default:"a,b"`) |
 | *(no source tag)* | JSON body | uses the field's `json` tag; `json:"-"` fields are skipped |
 
 An empty tag value uses the Go field name: `param:""` on `ID` reads `:ID`.
+
+These are checked when the app starts, and `Init` fails naming the field:
+
+- a `default` that doesn't convert to the field's type
+- a `param` name that isn't a parameter of the route path (`param:"*"`
+  reads a `*` wildcard)
+- `param`, `query` or `header` tags inside a nested struct field. They only
+  work on fields of the input struct itself or of embedded structs, so
+  embed the struct or move the fields up.
 
 Fields tagged `param`, `query` or `header` can be `string`, `bool`, any
 `int`/`uint` size, `float32`/`float64`, or any type implementing

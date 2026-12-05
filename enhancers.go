@@ -1,6 +1,9 @@
 package nexgo
 
 import (
+	"bufio"
+	"io"
+	"net"
 	"net/http"
 	"slices"
 	"sync/atomic"
@@ -108,6 +111,10 @@ type Responder interface {
 // The wrapped handler runs with its own Ctx. Middleware that keeps the handler
 // running after it has responded, such as http.TimeoutHandler, therefore never
 // shares a Ctx with the next request: an abandoned Ctx is simply not pooled.
+// Errors from the rest of the pipeline are turned into responses inside the
+// wrapped handler, so the middleware sees (and may buffer) the real error
+// response. Middleware registered outside this one sees the matched route,
+// params, status and size afterwards, but not the error value itself.
 func FromHTTP(mw func(http.Handler) http.Handler) Middleware {
 	return func(next HandlerFunc) HandlerFunc {
 		return func(c *Ctx) error {
@@ -120,7 +127,6 @@ func FromHTTP(mw func(http.Handler) http.Handler) Middleware {
 			var (
 				state atomic.Int32
 				inner *Ctx
-				err   error
 			)
 			// The handler may start after this middleware has returned and c
 			// has been reused, so it must only touch this snapshot, never c.
@@ -134,8 +140,8 @@ func FromHTTP(mw func(http.Handler) http.Handler) Middleware {
 				ic.reset(w, r)
 				ic.params, ic.route = ps, rt
 				ic.locals = append(ic.locals, locals...)
-				e := next(ic)
-				inner, err = ic, e // published to the caller by the CompareAndSwap below
+				app.runWrapped(ic, next)
+				inner = ic // published to the caller by the CompareAndSwap below
 				// If this fails the caller abandoned us: ic stays with this
 				// goroutine and is garbage-collected instead of pooled.
 				state.CompareAndSwap(running, finished)
@@ -146,24 +152,53 @@ func FromHTTP(mw func(http.Handler) http.Handler) Middleware {
 			if tr.wrote && !c.rw.wroteHeader {
 				c.rw.status, c.rw.wroteHeader = tr.status, true
 			}
+			c.rw.size += tr.size
 			if state.CompareAndSwap(notCalled, abandoned) || state.CompareAndSwap(running, abandoned) {
 				// Either the middleware answered without calling next, or the
 				// handler goroutine outlived it.
 				return nil
 			}
+			// Let outer middleware see what happened inside.
+			c.params, c.route = inner.params, inner.route
 			c.locals = append(c.locals[:0], inner.locals...)
+			if inner.rw.wroteHeader && !c.rw.wroteHeader {
+				c.rw.status, c.rw.wroteHeader = inner.rw.status, true
+			}
 			c.app.release(inner)
-			return err
+			return nil
 		}
 	}
 }
 
-// tracker records whether net/http middleware wrote to the real response
-// (e.g. rejected a request without calling next).
+// runWrapped runs the rest of the pipeline inside a FromHTTP layer and turns
+// any error or panic into a response there, using the route's filters once a
+// route has matched and the global filters before that.
+func (a *App) runWrapped(c *Ctx, next HandlerFunc) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			a.handleError(c, a.filtersFor(c), a.recovered(c, rec))
+		}
+	}()
+	if err := next(c); err != nil {
+		a.handleError(c, a.filtersFor(c), err)
+	}
+}
+
+func (a *App) filtersFor(c *Ctx) []ExceptionFilter {
+	if c.route != nil {
+		return c.route.filters // already ends with the global filters
+	}
+	return a.filters
+}
+
+// tracker records what net/http middleware wrote to the real response (e.g.
+// rejected a request without calling next), and passes streaming and
+// connection upgrades through.
 type tracker struct {
 	http.ResponseWriter
 	wrote  bool
 	status int
+	size   int64
 }
 
 func (t *tracker) WriteHeader(code int) {
@@ -177,7 +212,44 @@ func (t *tracker) Write(b []byte) (int, error) {
 	if !t.wrote {
 		t.status, t.wrote = http.StatusOK, true
 	}
-	return t.ResponseWriter.Write(b)
+	n, err := t.ResponseWriter.Write(b)
+	t.size += int64(n)
+	return n, err
+}
+
+// Flush forwards to the underlying writer, so streaming (SSE) works behind
+// net/http middleware.
+func (t *tracker) Flush() {
+	if !t.wrote {
+		t.status, t.wrote = http.StatusOK, true
+	}
+	_ = http.NewResponseController(t.ResponseWriter).Flush()
+}
+
+// Hijack forwards to the underlying writer, so connection upgrades
+// (WebSockets) work behind net/http middleware.
+func (t *tracker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(t.ResponseWriter).Hijack()
+	if err == nil {
+		t.wrote = true
+	}
+	return conn, rw, err
+}
+
+// ReadFrom keeps io.Copy's sendfile fast path.
+func (t *tracker) ReadFrom(r io.Reader) (int64, error) {
+	if !t.wrote {
+		t.status, t.wrote = http.StatusOK, true
+	}
+	var n int64
+	var err error
+	if rf, ok := t.ResponseWriter.(io.ReaderFrom); ok {
+		n, err = rf.ReadFrom(r)
+	} else {
+		n, err = io.Copy(writerOnly{t.ResponseWriter}, r)
+	}
+	t.size += n
+	return n, err
 }
 
 func (t *tracker) Unwrap() http.ResponseWriter { return t.ResponseWriter }

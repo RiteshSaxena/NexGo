@@ -115,16 +115,19 @@ declared is an `Init` error, so typos don't produce a broken document.
 | `Servers` | | Base URLs, such as `https://api.example.com`. |
 | `SpecPath` | `/openapi.json` | Where the JSON is served. `-` disables. |
 | `DocsPath` | `/docs` | Where the docs page is served. `-` disables. |
-| `DocsScriptURL`, `DocsStyleURL` | Swagger UI 5 from jsDelivr | Serve your own copy for offline use or a strict Content-Security-Policy. |
+| `DocsScriptURL`, `DocsStyleURL` | Swagger UI 5.36.0 from jsDelivr, with Subresource Integrity | Serve your own copy for offline use or a strict Content-Security-Policy. Custom URLs are loaded without an integrity check. |
 | `SecuritySchemes`, `Security` | | See above. |
 
 `SpecPath` and `DocsPath` are used exactly as given: the global prefix is
-not added. They go through global middleware like any other request, so
-put them behind your own guard or middleware if the API is private.
+not added. They go through global middleware, guards, interceptors and
+filters like any other route, so a global auth guard protects them too.
+Set `SpecPath`/`DocsPath` to `-` or use your own middleware if you need
+them public while the API is private.
 
 ## Writing the spec to a file
 
-`app.OpenAPI()` returns the document, with or without `WithOpenAPI`. Use it
+`app.OpenAPI()` returns the document, with or without `WithOpenAPI`, and
+can be called from an `OnApplicationBootstrap` hook. Use it
 to commit the spec, feed a client generator, or check in CI that it
 changed only when intended:
 

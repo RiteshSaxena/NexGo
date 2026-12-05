@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -45,6 +46,7 @@ type fieldBinder struct {
 	set      func(p unsafe.Pointer, s string) error
 	multi    bool                                        // []string from repeated query keys
 	multiSet func(p unsafe.Pointer, vals []string) error // other slices from repeated query keys
+	defVals  []string                                    // default for slices: the comma-separated list
 	kind     string
 }
 
@@ -83,8 +85,12 @@ func (b *binder) walk(t reflect.Type, base uintptr) error {
 				}
 				continue
 			}
-			if f.Tag.Get("json") != "-" {
-				b.hasBody = true
+			if f.Tag.Get("json") == "-" {
+				continue
+			}
+			b.hasBody = true
+			if inner := nestedStruct(f.Type); inner != nil && hasSourceTags(inner, map[reflect.Type]bool{}) {
+				return fmt.Errorf("nexgo: field %s.%s: nested struct has query/param/header tags, which only work on fields of the input struct itself or of embedded structs; embed it or move the fields up", t, f.Name)
 			}
 			continue
 		}
@@ -110,9 +116,93 @@ func (b *binder) walk(t reflect.Type, base uintptr) error {
 			}
 			fb.set = set
 		}
+		if err := fb.checkDefault(); err != nil {
+			return fmt.Errorf("nexgo: field %s.%s: %w", t, f.Name, err)
+		}
 		b.fields = append(b.fields, fb)
 	}
 	return nil
+}
+
+// checkDefault converts the default once at startup, so a bad default is a
+// startup error rather than a 400 blaming the client on every request.
+// Slice defaults are comma-separated lists.
+func (fb *fieldBinder) checkDefault() error {
+	if fb.def == "" {
+		return nil
+	}
+	if fb.multi || fb.multiSet != nil {
+		fb.defVals = splitList(fb.def)
+		if fb.multiSet != nil {
+			if err := fb.multiSet(reflect.New(fb.typ).UnsafePointer(), fb.defVals); err != nil {
+				return fmt.Errorf("default %q for %s is not a valid list of %s", fb.def, fb.name, fb.kind)
+			}
+		}
+		return nil
+	}
+	if err := fb.set(reflect.New(fb.typ).UnsafePointer(), fb.def); err != nil {
+		return fmt.Errorf("default %q for %s is not a valid %s", fb.def, fb.name, fb.kind)
+	}
+	return nil
+}
+
+func splitList(s string) []string {
+	parts := strings.Split(s, ",")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return parts
+}
+
+// nestedStruct returns the struct type behind a struct, *struct, []struct or
+// []*struct field, or nil.
+func nestedStruct(t reflect.Type) reflect.Type {
+	for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice || t.Kind() == reflect.Array {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct || isOpaqueStruct(t) {
+		return nil
+	}
+	return t
+}
+
+func hasSourceTags(t reflect.Type, seen map[reflect.Type]bool) bool {
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if _, _, ok := sourceTag(f); ok {
+			return true
+		}
+		if inner := nestedStruct(f.Type); inner != nil && hasSourceTags(inner, seen) {
+			return true
+		}
+	}
+	return false
+}
+
+// paramNames lists the param-tagged fields of an input struct (including
+// embedded structs) as field name -> param name.
+func paramNames(t reflect.Type) [][2]string {
+	var out [][2]string
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		if src, name, ok := sourceTag(f); ok {
+			if src == srcParam {
+				out = append(out, [2]string{f.Name, name})
+			}
+			continue
+		}
+		if f.Anonymous && f.Type.Kind() == reflect.Struct && f.Tag.Get("json") == "" {
+			out = append(out, paramNames(f.Type)...)
+		}
+	}
+	return out
 }
 
 func sourceTag(f reflect.StructField) (uint8, string, bool) {
@@ -285,7 +375,13 @@ func (b *binder) bind(c *Ctx, dst any, p unsafe.Pointer) error {
 			if f.multi || f.multiSet != nil {
 				vals := c.queryAll(f.name)
 				if len(vals) == 0 {
-					continue
+					if f.defVals == nil {
+						continue
+					}
+					vals = f.defVals
+					if f.multi {
+						vals = slices.Clone(vals) // the handler may modify its slice
+					}
 				}
 				if f.multi {
 					*(*[]string)(fp) = vals
