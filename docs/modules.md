@@ -256,7 +256,7 @@ Dependency problems are reported by `xenon.Create`, before any request is served
 **Missing dependency.** `?` marks the argument that can't be found:
 
 ```text
-Xenon can't resolve dependencies of *users.UsersService (?, *slog.Logger). Please make sure that the argument users.UserRepository at index [0] is available in the UsersModule context.
+xenon: can't resolve dependencies of *users.UsersService (?, *slog.Logger): the argument users.UserRepository at index [0] is not available in UsersModule.
 Potential solutions:
   - If users.UserRepository is a provider, is it part of UsersModule's Providers?
   - If users.UserRepository comes from another module, does that module export it, and does UsersModule import that module?

@@ -219,6 +219,24 @@ func unexportedTag(t reflect.Type, f reflect.StructField, tag string) error {
 	return fmt.Errorf("xenon: field %s.%s is unexported, so its %s tag has no effect; export the field or remove the tag", t, f.Name, tag)
 }
 
+// conversionError reports a param, query or header value that can't be
+// converted to its field's type.
+func conversionError(c *Ctx, f *fieldBinder, what string, err error) error {
+	return &ValidationError{Status: c.app.validationStatus, cause: err, Errors: []FieldError{{
+		Field: f.name, In: sourceNames[f.src], Rule: "type", Param: f.kind, Message: what + " must be a valid " + f.kind,
+	}}}
+}
+
+var sourceNames = [...]string{srcParam: "path", srcQuery: "query", srcHeader: "header"}
+
+// sourceName is where a field's value comes from, for FieldError.In.
+func sourceName(f reflect.StructField) string {
+	if src, _, ok := sourceTag(f); ok {
+		return sourceNames[src]
+	}
+	return "body"
+}
+
 // inlinedStruct reports an embedded struct whose fields are promoted into the
 // outer struct: a non-pointer struct without a json name. Its type may be
 // unexported; encoding/json inlines it either way, so the binder, validator,
@@ -408,7 +426,7 @@ func (b *binder) bind(c *Ctx, dst any, p unsafe.Pointer) error {
 				if f.multi {
 					*(*[]string)(fp) = vals
 				} else if err := f.multiSet(fp, vals); err != nil {
-					return BadRequest(fmt.Sprintf("each value in %s must be a valid %s", f.name, f.kind)).WithCause(err)
+					return conversionError(c, f, "each value in "+f.name, err)
 				}
 				continue
 			}
@@ -425,7 +443,7 @@ func (b *binder) bind(c *Ctx, dst any, p unsafe.Pointer) error {
 			}
 		}
 		if err := f.set(fp, s); err != nil {
-			return BadRequest(fmt.Sprintf("%s must be a valid %s", f.name, f.kind)).WithCause(err)
+			return conversionError(c, f, f.name, err)
 		}
 	}
 	return nil

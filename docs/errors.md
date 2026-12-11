@@ -92,9 +92,9 @@ is written. The error is still logged as above.
 | Path exists, method doesn't | 405 | `Method Not Allowed` (plus an `Allow` header) |
 | `OPTIONS` on a path with no `OPTIONS` route | 204 | no body (`Allow` header lists the methods) |
 | Guard returned `false` | 403 | `Forbidden resource` |
-| Path/query/header value can't be converted | 400 | `id must be a valid int` |
+| Path/query/header value can't be converted, or a body value has the wrong type | 400, or the `WithValidationStatus` status | `["id must be a valid int"]`, `["title must be a string"]` |
 | Validation failed, or an unknown body key under `WithStrictBody` | 400, or the `WithValidationStatus` status | list of messages |
-| Malformed JSON body | 400 | `invalid JSON body` |
+| Malformed JSON body | 400, or the `WithValidationStatus` status | `["invalid JSON body"]` |
 | Body has the wrong `Content-Type` | 415 | `Content-Type must be application/json` |
 | Body larger than the limit | 413 | `Request Entity Too Large` (also when a raw handler returns the `*http.MaxBytesError` from reading `c.Request.Body`) |
 | Panic | 500 | `Internal server error` |

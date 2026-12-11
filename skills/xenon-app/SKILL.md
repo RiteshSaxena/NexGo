@@ -178,7 +178,8 @@ func NewApp(opts ...xenon.Option) (*xenon.App, error) {
 - **Field types:** string, bool, ints, uints, floats, `time.Duration`, any `encoding.TextUnmarshaler` (`time.Time`, UUIDs), pointers to these (optional, so `nil` when absent), and slices of these for `query`.
 - **Pointer fields** take value rules on what they point to; `nil` passes (`validate:"omitempty,min=1"` on `*int`), and `required` rejects `nil`. Use them for optional inputs and PATCH bodies.
 - **Unknown JSON keys** are ignored. `xenon.WithStrictBody()` rejects them as a validation error (rule `unknown`).
-- **Validation errors** are collected into a `*xenon.ValidationError` (`Errors []FieldError{Field, Rule, Param, Message}`), sent by default as a 400 with a `message` list. `xenon.WithValidationStatus(422)` changes the status; a filter using `errors.As(err, &ve)` can send any format.
+- **Validation errors** are collected into a `*xenon.ValidationError` (`Errors []FieldError{Field, In, Rule, Param, Message}`), sent by default as a 400 with a `message` list. Wrong value types (rule `type`), malformed JSON (rule `json`) and unconvertible params/queries/headers are validation errors too. `xenon.WithValidationStatus(422)` changes the status; a filter using `errors.As(err, &ve)` can send any format, and `In` ("path", "query", "header", "body") lets it, say, turn a bad path ID into a 404.
+- **Fixed timestamp formats** (`…11.440Z`): set them once in a custom codec with `json.WithMarshalers` (see the timestamps recipe), not with wrapper types.
 - **PATCH bodies:** use `xenon.Optional[T]` to tell a left-out key (`!Present`) from `null` (`Null`). Rules apply to `Value` when one was sent.
 - **Nested structs**, `*struct`, `[]struct` and `[]*struct` are validated recursively.
 - **Custom checks:** give the DTO a `Validate() error` method returning `xenon.NewValidationError(xenon.FieldError{...})`, or use a pipe.

@@ -44,6 +44,7 @@ type fieldRule struct {
 
 type fieldRules struct {
 	name        string
+	in          string // "path", "query", "header" or "body", for FieldError.In
 	offset      uintptr
 	omitempty   bool
 	isZero      check
@@ -96,7 +97,7 @@ func (sv *structValidator) walk(t reflect.Type, base uintptr, seen map[reflect.T
 			}
 			continue
 		}
-		fr := fieldRules{name: fieldName(f), offset: base + f.Offset, isZero: zeroCheck(f.Type)}
+		fr := fieldRules{name: fieldName(f), in: sourceName(f), offset: base + f.Offset, isZero: zeroCheck(f.Type)}
 		var def unsafe.Pointer // the field's default, checked against its rules below
 		if _, _, bound := sourceTag(f); bound {
 			def = defaultValue(f.Type, f.Tag.Get("default"))
@@ -244,7 +245,11 @@ func (sv *structValidator) walkRules(p unsafe.Pointer, prefix string, errs []Fie
 					if !r.custom {
 						msg = prefix + msg
 					}
-					errs, ok = append(errs, FieldError{Field: prefix + f.name, Rule: r.key, Param: r.param, Message: msg}), false
+					in := f.in
+					if prefix != "" {
+						in = "body" // nested fields only come from the body
+					}
+					errs, ok = append(errs, FieldError{Field: prefix + f.name, In: in, Rule: r.key, Param: r.param, Message: msg}), false
 				}
 			}
 		}

@@ -30,6 +30,20 @@ type JSONCodec interface {
 	Decode(r io.Reader, v any) error
 }
 
+// StrictDecoder is implemented by a JSONCodec that can reject unknown keys,
+// so it can be combined with WithStrictBody. DecodeStrict should fail on a
+// key that matches no field. With encoding/json/v2:
+//
+//	func (myCodec) DecodeStrict(r io.Reader, v any) error {
+//		return json.UnmarshalRead(r, v, json.RejectUnknownMembers(true))
+//	}
+//
+// Unknown keys are reported with their path when the error is
+// encoding/json/v2's; otherwise the body is reported as malformed.
+type StrictDecoder interface {
+	DecodeStrict(r io.Reader, v any) error
+}
+
 type stdJSON struct{}
 
 // Responses often echo request data (paths, query values) that may not be
@@ -53,6 +67,7 @@ type App struct {
 	validate         bool
 	validationStatus int
 	strictBody       bool
+	strictDecode     func(io.Reader, any) error // set when strictBody
 	globalPrefix     string
 	globalMW         []any
 	globalGuards     []any
@@ -135,10 +150,10 @@ func WithoutValidation() Option { return func(a *App) { a.validate = false } }
 
 // WithValidationStatus sets the status of validation failures (default
 // 400), such as 422 Unprocessable Entity. It applies to every
-// ValidationError whose Status is zero: failed `validate` rules, unknown body
-// keys under WithStrictBody, and ValidationErrors your own code returns.
-// Malformed JSON and values that can't be converted (an "abc" path param
-// for an int field) stay 400.
+// ValidationError whose Status is zero: failed `validate` rules, values of
+// the wrong type (in the body, or a param, query or header that can't be
+// converted), malformed JSON, unknown body keys under WithStrictBody, and
+// ValidationErrors your own code returns.
 func WithValidationStatus(status int) Option {
 	if status < 400 || status > 599 {
 		panic(fmt.Sprintf("xenon: WithValidationStatus(%d): the status must be a 4xx or 5xx code", status))
@@ -149,8 +164,9 @@ func WithValidationStatus(status int) Option {
 // WithStrictBody rejects JSON bodies with keys that match no field of the
 // input struct, at any depth, with a ValidationError whose FieldError has
 // Rule "unknown" and names the key ("items.0.colour"). Decoding stops at the
-// first unknown key, so only that one is reported. It needs the built-in
-// JSON codec: Create fails if WithJSONCodec sets another.
+// first unknown key, so only that one is reported. It works with the
+// built-in JSON codec, or one set with WithJSONCodec that implements
+// StrictDecoder; Create fails for any other codec.
 func WithStrictBody() Option { return func(a *App) { a.strictBody = true } }
 
 // WithShutdownTimeout bounds graceful shutdown (default 10s).
@@ -215,9 +231,16 @@ func Create(root *ModuleDef, opts ...Option) (*App, error) {
 	for _, o := range opts {
 		o(a)
 	}
-	if _, std := a.codec.(stdJSON); a.strictBody && !std {
-		return nil, errors.New("xenon: WithStrictBody needs the built-in JSON codec, but WithJSONCodec sets another; " +
-			"reject unknown keys in your codec instead, or drop one of the options")
+	if a.strictBody {
+		switch c := a.codec.(type) {
+		case stdJSON:
+			a.strictDecode = func(r io.Reader, v any) error { return json.UnmarshalRead(r, v, strictDecode) }
+		case StrictDecoder:
+			a.strictDecode = c.DecodeStrict
+		default:
+			return nil, fmt.Errorf("xenon: WithStrictBody can't reject unknown keys with the codec set by WithJSONCodec (%T); "+
+				"give it a DecodeStrict method (see xenon.StrictDecoder), or drop one of the options", a.codec)
+		}
 	}
 	a.pool.New = func() any { return &Ctx{app: a} }
 	a.c.builtins[reflect.TypeFor[*slog.Logger]()] = reflect.ValueOf(a.logger)

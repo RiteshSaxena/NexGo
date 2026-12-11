@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Structured validation errors, Optional fields, strict bodies and custom
@@ -75,7 +76,7 @@ func TestValidationErrorFieldsAndStatus(t *testing.T) {
 	}, WithValidationStatus(http.StatusUnprocessableEntity))
 
 	code, body := call(t, app, "POST", "/orders", `{"email":"a@b.co","items":[{"sku":"a","qty":0}]}`)
-	if code != 422 || body != `{"errors":[{"field":"items.0.qty","rule":"min","param":"1","message":"items.0.qty must not be less than 1"}]}` {
+	if code != 422 || body != `{"errors":[{"field":"items.0.qty","in":"body","rule":"min","param":"1","message":"items.0.qty must not be less than 1"}]}` {
 		t.Fatalf("%d %s", code, body)
 	}
 	if asHTTP == nil || asHTTP.Status != 422 {
@@ -92,9 +93,9 @@ func TestValidationErrorFieldsAndStatus(t *testing.T) {
 	if code != 422 || body != `{"statusCode":422,"message":["email is already taken"],"error":"Unprocessable Entity"}` {
 		t.Fatalf("%d %s", code, body)
 	}
-	// Malformed JSON stays 400.
-	if code, _ := call(t, app, "POST", "/orders", `{`); code != 400 {
-		t.Fatalf("malformed JSON: %d", code)
+	// Malformed JSON uses the validation status too.
+	if code, body := call(t, app, "POST", "/orders", `{`); code != 422 || !strings.Contains(body, `"invalid JSON body"`) {
+		t.Fatalf("malformed JSON: %d %s", code, body)
 	}
 
 	defer func() {
@@ -327,5 +328,139 @@ func TestPlainValidateErrorUsesValidationStatus(t *testing.T) {
 		if code, body := call(t, app, "POST", "/p", `{"a":2,"b":1}`); code != status || body != want {
 			t.Errorf("%d: %d %s", status, code, body)
 		}
+	}
+}
+
+// --- Wrong value types, malformed JSON and unconvertible param/query/header
+// values are ValidationErrors: they name the field and use the validation
+// status.
+
+type typedBody struct {
+	Title string           `json:"title"`
+	Flag  bool             `json:"flag"`
+	Small int8             `json:"small"`
+	Ratio float64          `json:"ratio"`
+	When  time.Time        `json:"when"`
+	Due   Optional[string] `json:"dueDate"`
+	Tags  []string         `json:"tags"`
+	Thumb struct {
+		Size int `json:"size"`
+	} `json:"thumbnail"`
+	Meta map[string]int `json:"meta"`
+}
+
+func TestTypeErrorsAreValidationErrors(t *testing.T) {
+	var got *ValidationError
+	capture := FilterFunc(func(c *Ctx, err error) error {
+		got = nil
+		errors.As(err, &got)
+		return err
+	})
+	app := ctrlApp(t, func(r *Router) {
+		r.Post("/b", Handle(func(c *Ctx, in typedBody) (string, error) { return "ok", nil }), Filters(capture))
+		r.Get("/q/:id", Handle(func(c *Ctx, in struct {
+			ID    int   `param:"id"`
+			Sub   bool  `query:"includeSubtasks"`
+			Pages []int `query:"page"`
+			Trace int   `header:"X-Trace"`
+		}) (string, error) {
+			return "ok", nil
+		}), Filters(capture))
+		r.Post("/raw", func(c *Ctx) error {
+			var v typedBody
+			if err := c.Bind(&v); err != nil {
+				return err
+			}
+			return c.Text(200, "ok")
+		}, Filters(capture))
+	}, WithValidationStatus(422))
+
+	for _, tc := range []struct {
+		method, path, body          string
+		field, in, rule, param, msg string
+	}{
+		{"POST", "/b", `{"title":5}`, "title", "body", "type", "string", "title must be a string"},
+		{"POST", "/b", `{"flag":"yes"}`, "flag", "body", "type", "boolean", "flag must be a boolean"},
+		{"POST", "/b", `{"small":1000}`, "small", "body", "type", "integer", "small must be an integer from -128 to 127"},
+		{"POST", "/b", `{"ratio":"x"}`, "ratio", "body", "type", "number", "ratio must be a number"},
+		{"POST", "/b", `{"when":"bad"}`, "when", "body", "type", "date-time", "when must be an RFC 3339 date-time"},
+		{"POST", "/b", `{"dueDate":5}`, "dueDate", "body", "type", "string", "dueDate must be a string"},
+		{"POST", "/b", `{"tags":"a"}`, "tags", "body", "type", "array", "tags must be an array"},
+		{"POST", "/b", `{"thumbnail":{"size":"big"}}`, "thumbnail.size", "body", "type", "integer", "thumbnail.size must be an integer"},
+		{"POST", "/b", `{"meta":{"a":"b"}}`, "meta.a", "body", "type", "integer", "meta.a must be an integer"},
+		{"POST", "/b", `[1]`, "", "body", "type", "object", "body must be an object"},
+		{"POST", "/b", `{"title":`, "", "body", "json", "", "invalid JSON body"},
+		{"POST", "/raw", `{"title":5}`, "title", "body", "type", "string", "title must be a string"},
+		{"GET", "/q/abc", "", "id", "path", "type", "int", "id must be a valid int"},
+		{"GET", "/q/1?includeSubtasks=yes", "", "includeSubtasks", "query", "type", "bool", "includeSubtasks must be a valid bool"},
+		{"GET", "/q/1?page=1&page=x", "", "page", "query", "type", "int", "each value in page must be a valid int"},
+	} {
+		code, body := call(t, app, tc.method, tc.path, tc.body)
+		want := FieldError{Field: tc.field, In: tc.in, Rule: tc.rule, Param: tc.param, Message: tc.msg}
+		if code != 422 || got == nil || len(got.Errors) != 1 || got.Errors[0] != want {
+			t.Errorf("%s %s %s: %d %s, errors %+v, want %+v", tc.method, tc.path, tc.body, code, body, got, want)
+		}
+	}
+	req := httptest.NewRequest("GET", "/q/1", nil)
+	req.Header.Set("X-Trace", "x")
+	if rec := serveReq(app, req); rec.Code != 422 || got == nil || got.Errors[0].Field != "X-Trace" || got.Errors[0].In != "header" {
+		t.Errorf("header: %d %s", rec.Code, rec.Body)
+	}
+	// The default body lists the message.
+	plain := ctrlApp(t, func(r *Router) {
+		r.Post("/b", Handle(func(c *Ctx, in typedBody) (string, error) { return "ok", nil }))
+	})
+	if code, body := call(t, plain, "POST", "/b", `{"title":5}`); code != 400 ||
+		body != `{"statusCode":400,"message":["title must be a string"],"error":"Bad Request"}` {
+		t.Errorf("default: %d %s", code, body)
+	}
+}
+
+// --- FieldError.In tells a filter where a value came from, so a bad path ID
+// can become a 404 while bad query values stay validation errors.
+
+func TestFieldErrorInAndPathIDAs404(t *testing.T) {
+	notFoundForBadIDs := FilterFunc(func(c *Ctx, err error) error {
+		var ve *ValidationError
+		if errors.As(err, &ve) && len(ve.Errors) == 1 && ve.Errors[0].In == "path" && ve.Errors[0].Rule == "type" {
+			return NotFound("Resource was not found")
+		}
+		return err
+	})
+	var got *ValidationError
+	capture := FilterFunc(func(c *Ctx, err error) error { errors.As(err, &got); return err })
+	app := ctrlApp(t, func(r *Router) {
+		r.Get("/tasks/:id", Handle(func(c *Ctx, in struct {
+			ID    int `param:"id"`
+			Limit int `query:"limit" validate:"max=50"`
+		}) (string, error) {
+			return "ok", nil
+		}), Filters(capture, notFoundForBadIDs))
+	}, WithValidationStatus(422))
+	if code, body := call(t, app, "GET", "/tasks/abc", ""); code != 404 || !strings.Contains(body, "Resource was not found") {
+		t.Errorf("bad id: %d %s", code, body)
+	}
+	if code, _ := call(t, app, "GET", "/tasks/1?limit=99", ""); code != 422 || got == nil || got.Errors[0].In != "query" {
+		t.Errorf("query rule: %d %+v", code, got)
+	}
+}
+
+// A codec that implements StrictDecoder can be combined with WithStrictBody.
+type strictCodec struct{ otherCodec }
+
+func (strictCodec) DecodeStrict(r io.Reader, v any) error {
+	return json.UnmarshalRead(r, v, json.RejectUnknownMembers(true))
+}
+
+func TestStrictBodyWithStrictDecoderCodec(t *testing.T) {
+	app := ctrlApp(t, func(r *Router) {
+		r.Post("/orders", Handle(func(c *Ctx, in createOrder) (string, error) { return "ok", nil }))
+	}, WithJSONCodec(strictCodec{}), WithStrictBody(), WithValidationStatus(422))
+	code, body := call(t, app, "POST", "/orders", `{"email":"a@b.co","items":[{"sku":"a","qty":1,"price":3}]}`)
+	if code != 422 || !strings.Contains(body, "items.0.price is not an allowed field") {
+		t.Fatalf("%d %s", code, body)
+	}
+	if code, _ := call(t, app, "POST", "/orders", `{"email":"a@b.co"}`); code != 201 {
+		t.Fatalf("known keys: %d", code)
 	}
 }

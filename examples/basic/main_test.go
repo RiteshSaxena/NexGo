@@ -46,7 +46,7 @@ func TestUsersFlow(t *testing.T) {
 		ExpectJSON(`{"statusCode":404,"message":"user not found","error":"Not Found"}`)
 	api.Get("/api/users/abc").
 		ExpectStatus(400).
-		ExpectJSON(`{"statusCode":400,"message":"id must be a valid int","error":"Bad Request"}`)
+		ExpectJSON(`{"statusCode":400,"message":["id must be a valid int"],"error":"Bad Request"}`)
 	api.Get("/api/users").Query("limit", "500").
 		ExpectStatus(400).
 		ExpectJSON(`{"statusCode":400,"message":["limit must not be greater than 100"],"error":"Bad Request"}`)

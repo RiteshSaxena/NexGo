@@ -223,7 +223,7 @@ $ curl -X POST localhost:3000/api/tasks -H 'Content-Type: application/json' -d '
 {"statusCode":400,"message":["title should not be empty"],"error":"Bad Request"}
 
 $ curl localhost:3000/api/tasks/abc
-{"statusCode":400,"message":"id must be a valid int","error":"Bad Request"}
+{"statusCode":400,"message":["id must be a valid int"],"error":"Bad Request"}
 ```
 
 Press Ctrl-C to stop. Xenon finishes in-flight requests and runs shutdown

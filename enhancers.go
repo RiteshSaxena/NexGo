@@ -45,6 +45,7 @@ type Guard interface {
 // GuardFunc adapts a function to Guard.
 type GuardFunc func(c *Ctx) (bool, error)
 
+// CanActivate calls f.
 func (f GuardFunc) CanActivate(c *Ctx) (bool, error) { return f(c) }
 
 // CallHandler invokes the rest of the pipeline and returns the handler's
@@ -67,6 +68,7 @@ type Interceptor interface {
 // InterceptorFunc adapts a function to Interceptor.
 type InterceptorFunc func(c *Ctx, next CallHandler) (any, error)
 
+// Intercept calls f.
 func (f InterceptorFunc) Intercept(c *Ctx, next CallHandler) (any, error) { return f(c, next) }
 
 // Pipe transforms or validates a typed handler's input after binding and
@@ -78,6 +80,7 @@ type Pipe interface {
 // PipeFunc adapts a function to Pipe.
 type PipeFunc func(c *Ctx, value any) error
 
+// Transform calls f.
 func (f PipeFunc) Transform(c *Ctx, value any) error { return f(c, value) }
 
 // ExceptionFilter handles errors. Return nil once you have
@@ -90,6 +93,7 @@ type ExceptionFilter interface {
 // FilterFunc adapts a function to ExceptionFilter.
 type FilterFunc func(c *Ctx, err error) error
 
+// Catch calls f.
 func (f FilterFunc) Catch(c *Ctx, err error) error { return f(c, err) }
 
 // Validatable lets a DTO validate itself after binding; it runs after the

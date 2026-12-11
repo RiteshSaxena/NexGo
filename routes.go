@@ -173,24 +173,37 @@ func (r *Router) Group(prefix string, fn func(g *Router)) {
 	fn(g)
 }
 
+// Get registers a GET route (see Handle).
 func (r *Router) Get(path string, h any, opts ...RouteOption) {
 	r.Handle(http.MethodGet, path, h, opts...)
 }
+
+// Post registers a POST route (see Handle).
 func (r *Router) Post(path string, h any, opts ...RouteOption) {
 	r.Handle(http.MethodPost, path, h, opts...)
 }
+
+// Put registers a PUT route (see Handle).
 func (r *Router) Put(path string, h any, opts ...RouteOption) {
 	r.Handle(http.MethodPut, path, h, opts...)
 }
+
+// Patch registers a PATCH route (see Handle).
 func (r *Router) Patch(path string, h any, opts ...RouteOption) {
 	r.Handle(http.MethodPatch, path, h, opts...)
 }
+
+// Delete registers a DELETE route (see Handle).
 func (r *Router) Delete(path string, h any, opts ...RouteOption) {
 	r.Handle(http.MethodDelete, path, h, opts...)
 }
+
+// Head registers a HEAD route (see Handle).
 func (r *Router) Head(path string, h any, opts ...RouteOption) {
 	r.Handle(http.MethodHead, path, h, opts...)
 }
+
+// Options registers a OPTIONS route (see Handle).
 func (r *Router) Options(path string, h any, opts ...RouteOption) {
 	r.Handle(http.MethodOptions, path, h, opts...)
 }

@@ -16,6 +16,7 @@ type HTTPError struct {
 	cause   error
 }
 
+// Error returns the status and message, and the cause if there is one.
 func (e *HTTPError) Error() string {
 	if e.cause != nil {
 		return fmt.Sprintf("%d %v: %v", e.Status, e.Message, e.cause)
@@ -23,6 +24,7 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("%d %v", e.Status, e.Message)
 }
 
+// Unwrap returns the cause set with WithCause, if any.
 func (e *HTTPError) Unwrap() error { return e.cause }
 
 // WithCause attaches an underlying error (logged, never sent to the client).
@@ -39,15 +41,31 @@ func NewHTTPError(status int, message any) *HTTPError {
 	return &HTTPError{Status: status, Message: message}
 }
 
-func BadRequest(msg string) *HTTPError   { return NewHTTPError(http.StatusBadRequest, msg) }
+// BadRequest returns a 400 HTTPError.
+func BadRequest(msg string) *HTTPError { return NewHTTPError(http.StatusBadRequest, msg) }
+
+// Unauthorized returns a 401 HTTPError.
 func Unauthorized(msg string) *HTTPError { return NewHTTPError(http.StatusUnauthorized, msg) }
-func Forbidden(msg string) *HTTPError    { return NewHTTPError(http.StatusForbidden, msg) }
-func NotFound(msg string) *HTTPError     { return NewHTTPError(http.StatusNotFound, msg) }
-func Conflict(msg string) *HTTPError     { return NewHTTPError(http.StatusConflict, msg) }
+
+// Forbidden returns a 403 HTTPError.
+func Forbidden(msg string) *HTTPError { return NewHTTPError(http.StatusForbidden, msg) }
+
+// NotFound returns a 404 HTTPError.
+func NotFound(msg string) *HTTPError { return NewHTTPError(http.StatusNotFound, msg) }
+
+// Conflict returns a 409 HTTPError.
+func Conflict(msg string) *HTTPError { return NewHTTPError(http.StatusConflict, msg) }
+
+// UnprocessableEntity returns a 422 HTTPError.
 func UnprocessableEntity(msg string) *HTTPError {
 	return NewHTTPError(http.StatusUnprocessableEntity, msg)
 }
+
+// TooManyRequests returns a 429 HTTPError.
 func TooManyRequests(msg string) *HTTPError { return NewHTTPError(http.StatusTooManyRequests, msg) }
+
+// InternalServerError returns a 500 HTTPError. Its message is sent to the
+// client, so keep internal details in the cause (WithCause).
 func InternalServerError(msg string) *HTTPError {
 	return NewHTTPError(http.StatusInternalServerError, msg)
 }
@@ -64,9 +82,18 @@ type FieldError struct {
 	// Field is the path to the field, using its json, param, query or
 	// header name: "email", "items.2.qty".
 	Field string `json:"field"`
+	// In is where the value came from: "path", "query", "header" or
+	// "body". It is empty for errors a Validate method creates without
+	// setting it.
+	In string `json:"in,omitzero"`
 	// Rule is the validate rule that failed ("required", "min", "email",
-	// "datetime"), "unknown" for a body key that matches no field (see
-	// WithStrictBody), or whatever a Validate method sets.
+	// "datetime"), or one of:
+	//   - "type": a value of the wrong type, in the body or a param, query
+	//     or header that can't be converted; Param names the expected type
+	//   - "json": a malformed body (Field is empty)
+	//   - "unknown": a body key that matches no field (see WithStrictBody)
+	//   - "validate": a plain error from a Validate method
+	// A Validate method can use any rule name of its own.
 	Rule string `json:"rule"`
 	// Param is the rule's argument: "5" for min=5, "" for required.
 	Param string `json:"param,omitzero"`
@@ -99,7 +126,11 @@ type ValidationError struct {
 	// exception filters run.
 	Status int
 	Errors []FieldError
+	cause  error // the decoder's or converter's error, for logs and errors.Unwrap
 }
+
+// Unwrap returns the underlying error, such as the JSON decoder's, if any.
+func (e *ValidationError) Unwrap() error { return e.cause }
 
 // NewValidationError returns a ValidationError with the app's validation
 // status.
@@ -107,6 +138,7 @@ func NewValidationError(errs ...FieldError) *ValidationError {
 	return &ValidationError{Errors: errs}
 }
 
+// Error joins the messages: "validation failed: a; b".
 func (e *ValidationError) Error() string {
 	return "validation failed: " + strings.Join(e.Messages(), "; ")
 }

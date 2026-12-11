@@ -48,10 +48,11 @@ These are checked when the app starts, and `Init` fails naming the field:
 Fields tagged `param`, `query` or `header` can be `string`, `bool`, any
 `int`/`uint` size, `float32`/`float64`, or any type implementing
 `encoding.TextUnmarshaler` (UUIDs, `time.Time` in RFC 3339, custom IDs).
-A value that can't be converted is rejected with `400`:
+A value that can't be converted is a [validation error](#validation-errors)
+with rule `type`, sent with the validation status (`400` by default):
 
 ```json
-{"statusCode":400,"message":"id must be a valid int","error":"Bad Request"}
+{"statusCode":400,"message":["id must be a valid int"],"error":"Bad Request"}
 ```
 
 **Optional values.** A pointer to any of those types (`*int`, `*time.Time`)
@@ -113,9 +114,10 @@ type UpdateUserInput struct {
 - The body is decoded first. Then every `param`, `query` and `header` field is reset and filled from its own source, so the body can never set them, even when the path, query or header is absent.
 - A request with no body skips decoding. Use `required` to insist on fields.
 - `Content-Type` must be `application/json`, a `+json` type, or absent, in any letter case. Anything else gets `415 Unsupported Media Type`.
-- Malformed JSON gets `400` with `"invalid JSON body"`.
+- A value of the wrong type (`{"title": 5}` for a string) is a validation error naming the field, with rule `type`: `title must be a string`. This works at any depth (`thumbnail.size must be an integer`) and inside `Optional`.
+- Malformed JSON is a validation error with rule `json`, no field, and the message `invalid JSON body`.
 - Bodies over 4 MiB get `413`. Change the limit for the app with `xenon.WithMaxBodySize(n)`, or for one route with `xenon.BodyLimit(n)`.
-- JSON keys must match the `json` names exactly (matching is case-sensitive). Unknown keys are ignored unless the app uses `xenon.WithStrictBody()`, which rejects them with a [validation error](#validation-errors) naming the key (`items.0.colour is not an allowed field`, rule `unknown`). Decoding stops at the first unknown key, so only that one is reported. `WithStrictBody` needs the built-in JSON codec.
+- JSON keys must match the `json` names exactly (matching is case-sensitive). Unknown keys are ignored unless the app uses `xenon.WithStrictBody()`, which rejects them with a [validation error](#validation-errors) naming the key (`items.0.colour is not an allowed field`, rule `unknown`). Decoding stops at the first unknown key, so only that one is reported. `WithStrictBody` needs the built-in JSON codec, or a custom codec with a `DecodeStrict` method (`xenon.StrictDecoder`).
 
 ## Validation rules
 
@@ -204,10 +206,11 @@ Validation failures are `400` by default. Change it for the whole app:
 app, err := xenon.Create(AppModule, xenon.WithValidationStatus(http.StatusUnprocessableEntity))
 ```
 
-This covers failed rules, unknown keys under `WithStrictBody`, errors from
-`Validate()` methods, and any `*xenon.ValidationError` your code returns.
-Malformed JSON and values that can't be converted (`?page=abc` for an
-`int`) stay `400`. The OpenAPI document lists the status next to `400`.
+This covers failed rules, values of the wrong type (in the body, or a
+param, query or header that can't be converted), malformed JSON, unknown
+keys under `WithStrictBody`, errors from `Validate()` methods, and any
+`*xenon.ValidationError` your code returns. The OpenAPI document lists the
+status next to `400`.
 
 ### Field details and your own error format
 
@@ -217,11 +220,19 @@ Each failure is a `xenon.FieldError`, collected in a
 ```go
 type FieldError struct {
 	Field   string // "items.0.qty": json, param, query or header names
-	Rule    string // "min", "required", "datetime", "unknown", ...
-	Param   string // "1" for min=1
+	In      string // "path", "query", "header" or "body"
+	Rule    string // "min", "required", "datetime", ... or one below
+	Param   string // "1" for min=1; the expected type for "type"
 	Message string // the text shown above, or the message tag
 }
 ```
+
+| Rule | When | Example message |
+|---|---|---|
+| `type` | wrong JSON type, or a param/query/header that can't be converted | `title must be a string`, `id must be a valid int` |
+| `json` | malformed body (no `Field`) | `invalid JSON body` |
+| `unknown` | body key matching no field, with `WithStrictBody` | `colour is not an allowed field` |
+| `validate` | plain error from a `Validate()` method (no `Field`) | the error's text |
 
 The default response only shows the messages. To send another format,
 write an [exception filter](errors.md#exception-filters):
@@ -250,6 +261,19 @@ var ValidationFormat = xenon.FilterFunc(func(c *xenon.Ctx, err error) error {
 `errors.As` also finds a `ValidationError` as an `*xenon.HTTPError` whose
 `Message` is the list of messages, so filters written for `HTTPError` keep
 working.
+
+`In` lets a filter treat sources differently. For example, to answer a
+malformed ID in the path with `404` instead of a validation error:
+
+```go
+var NotFoundForBadIDs = xenon.FilterFunc(func(c *xenon.Ctx, err error) error {
+	var ve *xenon.ValidationError
+	if errors.As(err, &ve) && len(ve.Errors) == 1 && ve.Errors[0].In == "path" && ve.Errors[0].Rule == "type" {
+		return xenon.NotFound("Resource was not found")
+	}
+	return err
+})
+```
 
 ## Custom validation
 

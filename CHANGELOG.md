@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### Breaking changes
+
+- Values of the wrong type are validation errors. A body value of the wrong
+  JSON type (`{"title": 5}`) names its field (`title must be a string`) and
+  a param, query or header that can't be converted keeps its message
+  (`id must be a valid int`), both with rule `type`. Malformed JSON is one
+  with rule `json` (`invalid JSON body`). They use the validation status
+  (`WithValidationStatus`), and their `message` is now a list, like other
+  validation errors: `{"message":["id must be a valid int"]}` instead of
+  `{"message":"id must be a valid int"}`. `Ctx.Bind` with no body is a
+  validation error with rule `required`.
+
+### Added
+
+- `FieldError.In` says where the value came from: `path`, `query`,
+  `header` or `body`. A filter can, for example, answer a malformed path ID
+  with 404.
+- `StrictDecoder`: a custom codec with a `DecodeStrict` method can be used
+  with `WithStrictBody`.
+- `ValidationError.Unwrap` returns the decoder's or converter's error.
+
+### Changed
+
+- The missing-dependency error starts with `xenon:` like every other Xenon
+  error: `xenon: can't resolve dependencies of *users.UsersService (?, *slog.Logger): the argument users.UserRepository at index [0] is not available in UsersModule.`
+
 ## v0.3.0 (2026-12-11)
 
 ### Breaking changes

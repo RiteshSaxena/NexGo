@@ -125,6 +125,7 @@ type ConfigError struct {
 	Problems []string
 }
 
+// Error lists every problem, one per line.
 func (e *ConfigError) Error() string {
 	return "xenon: invalid configuration:\n  " + strings.Join(e.Problems, "\n  ")
 }

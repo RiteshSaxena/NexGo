@@ -125,6 +125,41 @@ var ValidationFormat = xenon.FilterFunc(func(c *xenon.Ctx, err error) error {
 // app.UseGlobalFilters(ValidationFormat)
 ```
 
+## A bad path ID as 404
+
+```go
+var NotFoundForBadIDs = xenon.FilterFunc(func(c *xenon.Ctx, err error) error {
+	var ve *xenon.ValidationError
+	if errors.As(err, &ve) && len(ve.Errors) == 1 && ve.Errors[0].In == "path" && ve.Errors[0].Rule == "type" {
+		return xenon.NotFound("Resource was not found")
+	}
+	return err
+})
+
+// app.UseGlobalFilters(NotFoundForBadIDs, ValidationFormat): the first filter to handle the error wins
+```
+
+## Timestamps with exactly three fractional digits
+
+```go
+type appJSON struct{}
+
+var encodeTimes = json.JoinOptions(
+	jsontext.AllowInvalidUTF8(true),
+	json.WithMarshalers(json.MarshalToFunc(func(enc *jsontext.Encoder, t time.Time) error {
+		return enc.WriteToken(jsontext.String(t.UTC().Format("2006-01-02T15:04:05.000Z07:00")))
+	})),
+)
+
+func (appJSON) Encode(w io.Writer, v any) error       { return json.MarshalWrite(w, v, encodeTimes) }
+func (appJSON) Decode(r io.Reader, v any) error       { return json.UnmarshalRead(r, v) }
+func (appJSON) DecodeStrict(r io.Reader, v any) error { // for WithStrictBody
+	return json.UnmarshalRead(r, v, json.RejectUnknownMembers(true))
+}
+
+// xenon.Create(AppModule, xenon.WithJSONCodec(appJSON{}), xenon.WithStrictBody())
+```
+
 ## PATCH: absent vs null
 
 ```go

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -56,8 +58,11 @@ func (c *Ctx) Response() http.ResponseWriter { return &c.rw }
 // Context returns the request's context.Context (cancelled when the client goes away).
 func (c *Ctx) Context() context.Context { return c.Request.Context() }
 
+// Method returns the request method, such as "GET".
 func (c *Ctx) Method() string { return c.Request.Method }
-func (c *Ctx) Path() string   { return c.Request.URL.Path }
+
+// Path returns the request path, unescaped ("/users/7").
+func (c *Ctx) Path() string { return c.Request.URL.Path }
 
 // Param returns a path parameter (`/users/:id` -> c.Param("id")).
 func (c *Ctx) Param(name string) string { return c.params.get(name) }
@@ -204,11 +209,11 @@ func (c *Ctx) StatusCode() int { return c.rw.status }
 func (c *Ctx) Bind(v any) error {
 	body := c.Request.Body
 	if body == nil || body == http.NoBody {
-		return BadRequest("request body is required")
+		return &ValidationError{Status: c.app.validationStatus, Errors: []FieldError{{In: "body", Rule: "required", Message: "request body is required"}}}
 	}
 	var err error
 	if c.app.strictBody {
-		err = json.UnmarshalRead(body, v, strictDecode)
+		err = c.app.strictDecode(body, v)
 	} else {
 		err = c.app.codec.Decode(body, v)
 	}
@@ -220,10 +225,76 @@ func (c *Ctx) Bind(v any) error {
 		if c.app.strictBody && errors.Is(err, json.ErrUnknownName) {
 			return unknownField(err, c.app.validationStatus)
 		}
-		return BadRequest("invalid JSON body").WithCause(err)
+		return decodeError(err, c.app.validationStatus)
 	}
 	return nil
 }
+
+// decodeError turns a JSON decoding error into a ValidationError: a value of
+// the wrong type names its field (rule "type"); anything else, such as
+// malformed JSON, has no field (rule "json").
+func decodeError(err error, status int) error {
+	fe := FieldError{In: "body", Rule: "json", Message: "invalid JSON body"}
+	var se *json.SemanticError
+	if errors.As(err, &se) && se.GoType != nil {
+		fe.Field = pointerPath(se.JSONPointer)
+		name := fe.Field
+		if name == "" {
+			name = "body"
+		}
+		fe.Rule = "type"
+		fe.Param, fe.Message = expectedJSON(name, se)
+	}
+	return &ValidationError{Status: status, Errors: []FieldError{fe}, cause: err}
+}
+
+// pointerPath turns a JSON pointer ("/items/0/qty") into a field path
+// ("items.0.qty").
+func pointerPath(p jsontext.Pointer) string {
+	return strings.Join(slices.Collect(p.Tokens()), ".")
+}
+
+// expectedJSON describes what the Go type at fault accepts, as a short name
+// for FieldError.Param and a message.
+func expectedJSON(name string, se *json.SemanticError) (string, string) {
+	t := se.GoType
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch {
+	case t == timeType:
+		return "date-time", name + " must be an RFC 3339 date-time"
+	case t.Implements(textUnmarshaler) || reflect.PointerTo(t).Implements(textUnmarshaler) ||
+		t.Implements(jsonUnmarshalerFrom) || reflect.PointerTo(t).Implements(jsonUnmarshalerFrom):
+		return t.String(), name + " must be a valid " + t.String()
+	}
+	switch t.Kind() {
+	case reflect.String:
+		return "string", name + " must be a string"
+	case reflect.Bool:
+		return "boolean", name + " must be a boolean"
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		if se.JSONKind == '0' { // a number, but fractional or out of range
+			bits := t.Bits()
+			return "integer", fmt.Sprintf("%s must be an integer from %d to %d", name, -(int64(1) << (bits - 1)), int64(1)<<(bits-1)-1)
+		}
+		return "integer", name + " must be an integer"
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		if se.JSONKind == '0' {
+			return "integer", fmt.Sprintf("%s must be an integer from 0 to %d", name, uint64(1)<<t.Bits()-1)
+		}
+		return "integer", name + " must be an integer"
+	case reflect.Float32, reflect.Float64:
+		return "number", name + " must be a number"
+	case reflect.Slice, reflect.Array:
+		return "array", name + " must be an array"
+	case reflect.Struct, reflect.Map:
+		return "object", name + " must be an object"
+	}
+	return t.String(), name + " must be a valid " + t.String()
+}
+
+var jsonUnmarshalerFrom = reflect.TypeFor[json.UnmarshalerFrom]()
 
 var strictDecode = json.RejectUnknownMembers(true)
 
@@ -233,10 +304,10 @@ func unknownField(err error, status int) error {
 	field := "body"
 	var se *json.SemanticError
 	if errors.As(err, &se) && se.JSONPointer != "" {
-		field = strings.Join(slices.Collect(se.JSONPointer.Tokens()), ".")
+		field = pointerPath(se.JSONPointer)
 	}
 	return &ValidationError{Status: status, Errors: []FieldError{{
-		Field: field, Rule: "unknown", Message: field + " is not an allowed field",
+		Field: field, In: "body", Rule: "unknown", Message: field + " is not an allowed field",
 	}}}
 }
 

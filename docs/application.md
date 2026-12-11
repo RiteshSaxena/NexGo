@@ -79,7 +79,7 @@ panics, so a misplaced call fails loudly instead of being ignored.
 | `xenon.WithMaxBodySize(n)` | 4 MiB | Maximum request body size for every route, whether the body is bound or read directly from `c.Request.Body`. `0` or less disables the limit. Override per route with `xenon.BodyLimit(n)`. |
 | `xenon.WithoutValidation()` | validation on | Disables `validate` tags. |
 | `xenon.WithValidationStatus(code)` | 400 | Status of validation failures, such as `422` (see [Validation errors](validation.md#the-status-code)). |
-| `xenon.WithStrictBody()` | off | Rejects JSON body keys that match no field, as a validation error. Needs the built-in codec. |
+| `xenon.WithStrictBody()` | off | Rejects JSON body keys that match no field, as a validation error. Needs the built-in codec, or a custom one implementing `xenon.StrictDecoder`. |
 | `xenon.WithShutdownTimeout(d)` | 10s | How long graceful shutdown may take. |
 | `xenon.WithServer(func(*http.Server))` | | Adjust the server `Listen` creates (timeouts, limits). |
 | `xenon.WithQuietRoutes()` | routes logged | Skips the "Mapped route" log lines. |
@@ -103,6 +103,42 @@ func (sonicCodec) Decode(r io.Reader, v any) error { return sonic.ConfigDefault.
 
 app, _ := xenon.Create(AppModule, xenon.WithJSONCodec(sonicCodec{}))
 ```
+
+#### Formatting every timestamp the same way
+
+`time.Time` encodes as RFC 3339 with as many fractional digits as it
+needs (`…11.44Z`). If clients expect a fixed format, such as exactly three
+digits (`…11.440Z`), set it once in a codec rather than wrapping every
+field in your own type. It applies to `time.Time` and `*time.Time`
+anywhere in a response:
+
+```go
+type appJSON struct{}
+
+var encodeTimes = json.JoinOptions(
+	jsontext.AllowInvalidUTF8(true),
+	json.WithMarshalers(json.MarshalToFunc(func(enc *jsontext.Encoder, t time.Time) error {
+		return enc.WriteToken(jsontext.String(t.UTC().Format("2006-01-02T15:04:05.000Z07:00")))
+	})),
+)
+
+func (appJSON) Encode(w io.Writer, v any) error { return json.MarshalWrite(w, v, encodeTimes) }
+func (appJSON) Decode(r io.Reader, v any) error { return json.UnmarshalRead(r, v) }
+
+// Only needed with xenon.WithStrictBody.
+func (appJSON) DecodeStrict(r io.Reader, v any) error {
+	return json.UnmarshalRead(r, v, json.RejectUnknownMembers(true))
+}
+
+app, _ := xenon.Create(AppModule, xenon.WithJSONCodec(appJSON{}), xenon.WithStrictBody())
+```
+
+This costs a little on every response (about 35 ns, plus an allocation per
+timestamp), so only do it if clients need it. Decoding is unchanged, so any
+RFC 3339 time is accepted.
+
+`WithStrictBody` works with a custom codec only if it has a `DecodeStrict`
+method (`xenon.StrictDecoder`), as above; otherwise `Create` fails.
 
 ## Global setup
 

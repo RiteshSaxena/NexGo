@@ -417,7 +417,7 @@ func (c *container) missingDep(m *moduleInst, what string, ft reflect.Type, idx 
 			sig[i] = ft.In(i).String()
 		}
 	}
-	return fmt.Errorf("Xenon can't resolve dependencies of %s (%s). Please make sure that the argument %s at index [%d] is available in the %s context.\n"+
+	return fmt.Errorf("xenon: can't resolve dependencies of %s (%s): the argument %s at index [%d] is not available in %s.\n"+
 		"Potential solutions:\n"+
 		"  - If %s is a provider, is it part of %s's Providers?\n"+
 		"  - If %s comes from another module, does that module export it, and does %s import that module?",

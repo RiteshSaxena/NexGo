@@ -131,7 +131,8 @@ Response body: `{"statusCode":N,"message":string|[]string,"error":"Status Text"}
 (`xenon.ErrorBody`).
 
 Validation: `*xenon.ValidationError{Status int; Errors []xenon.FieldError}`,
-`FieldError{Field, Rule, Param, Message}`, `xenon.NewValidationError(fieldErrs...)`.
+`FieldError{Field, In, Rule, Param, Message}` (Rule: a validate rule, or `type`, `json`, `unknown`, `validate`),
+`xenon.NewValidationError(fieldErrs...)`. A codec implementing `xenon.StrictDecoder` works with `WithStrictBody`.
 `errors.As` finds it as `*ValidationError` or `*HTTPError`.
 
 `xenon.Optional[T]{Value T; Present, Null bool}` for PATCH bodies, `xenon.Some(v)`, `o.Get() (T, bool)`.
