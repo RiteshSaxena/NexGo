@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.4.0 (2026-12-11)
+
 ### Breaking changes
 
 - Values of the wrong type are validation errors. A body value of the wrong
@@ -12,7 +14,10 @@
   (`WithValidationStatus`), and their `message` is now a list, like other
   validation errors: `{"message":["id must be a valid int"]}` instead of
   `{"message":"id must be a valid int"}`. `Ctx.Bind` with no body is a
-  validation error with rule `required`.
+  validation error with rule `required`. To update: clients that read
+  `message` as a string for these errors must accept a list; tests that
+  assert the old bodies need the list form; with `WithValidationStatus`
+  set, expect that status instead of 400 for these errors.
 
 ### Added
 
