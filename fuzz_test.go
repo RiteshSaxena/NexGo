@@ -1,4 +1,4 @@
-package nexgo
+package xenon
 
 import (
 	"net/http/httptest"

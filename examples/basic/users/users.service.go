@@ -4,7 +4,7 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/riteshsaxena/nexgo"
+	"github.com/riteshsaxena/xenon"
 )
 
 type UsersService struct {
@@ -33,7 +33,7 @@ func (s *UsersService) FindOne(ctx context.Context, id int) (User, error) {
 		return User{}, err
 	}
 	if !ok {
-		return User{}, nexgo.NotFound("user not found")
+		return User{}, xenon.NotFound("user not found")
 	}
 	return u, nil
 }
@@ -51,7 +51,7 @@ func (s *UsersService) Remove(ctx context.Context, id int) error {
 		return err
 	}
 	if !ok {
-		return nexgo.NotFound("user not found")
+		return xenon.NotFound("user not found")
 	}
 	return nil
 }

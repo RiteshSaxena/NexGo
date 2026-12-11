@@ -1,4 +1,4 @@
-package nexgo
+package xenon
 
 import (
 	"encoding"
@@ -63,7 +63,7 @@ var (
 
 func compileBinder(t reflect.Type) (*binder, error) {
 	if t.Kind() != reflect.Struct {
-		return nil, fmt.Errorf("nexgo: handler input must be a struct, got %s", t)
+		return nil, fmt.Errorf("xenon: handler input must be a struct, got %s", t)
 	}
 	b := &binder{}
 	if err := b.walk(t, 0); err != nil {
@@ -84,7 +84,7 @@ func (b *binder) walk(t reflect.Type, base uintptr) error {
 		}
 		if !ok && f.Anonymous && f.Type.Kind() == reflect.Pointer {
 			if inner := nestedStruct(f.Type); inner != nil && hasSourceTags(inner, map[reflect.Type]bool{}) {
-				return fmt.Errorf("nexgo: field %s.%s: embedded pointer to a struct with query/param/header tags; embed the struct by value", t, f.Name)
+				return fmt.Errorf("xenon: field %s.%s: embedded pointer to a struct with query/param/header tags; embed the struct by value", t, f.Name)
 			}
 		}
 		if !f.IsExported() {
@@ -99,7 +99,7 @@ func (b *binder) walk(t reflect.Type, base uintptr) error {
 			}
 			b.hasBody = true
 			if inner := nestedStruct(f.Type); inner != nil && hasSourceTags(inner, map[reflect.Type]bool{}) {
-				return fmt.Errorf("nexgo: field %s.%s: nested struct has query/param/header tags, which only work on fields of the input struct itself or of embedded structs; embed it or move the fields up", t, f.Name)
+				return fmt.Errorf("xenon: field %s.%s: nested struct has query/param/header tags, which only work on fields of the input struct itself or of embedded structs; embed it or move the fields up", t, f.Name)
 			}
 			continue
 		}
@@ -117,19 +117,19 @@ func (b *binder) walk(t reflect.Type, base uintptr) error {
 			} else {
 				ms, err := sliceSetter(f.Type)
 				if err != nil {
-					return fmt.Errorf("nexgo: field %s.%s: %w", t, f.Name, err)
+					return fmt.Errorf("xenon: field %s.%s: %w", t, f.Name, err)
 				}
 				fb.multiSet, fb.kind = ms, et.String()
 			}
 		} else {
 			set, err := setterFor(f.Type)
 			if err != nil {
-				return fmt.Errorf("nexgo: field %s.%s: %w", t, f.Name, err)
+				return fmt.Errorf("xenon: field %s.%s: %w", t, f.Name, err)
 			}
 			fb.set = set
 		}
 		if err := fb.checkDefault(); err != nil {
-			return fmt.Errorf("nexgo: field %s.%s: %w", t, f.Name, err)
+			return fmt.Errorf("xenon: field %s.%s: %w", t, f.Name, err)
 		}
 		b.fields = append(b.fields, fb)
 	}
@@ -213,10 +213,10 @@ func paramNames(t reflect.Type) [][2]string {
 	return out
 }
 
-// unexportedTag reports a tag NexGo can't act on: it never writes unexported
+// unexportedTag reports a tag Xenon can't act on: it never writes unexported
 // fields, so the tag would be silently ignored.
 func unexportedTag(t reflect.Type, f reflect.StructField, tag string) error {
-	return fmt.Errorf("nexgo: field %s.%s is unexported, so its %s tag has no effect; export the field or remove the tag", t, f.Name, tag)
+	return fmt.Errorf("xenon: field %s.%s is unexported, so its %s tag has no effect; export the field or remove the tag", t, f.Name, tag)
 }
 
 // inlinedStruct reports an embedded struct whose fields are promoted into the

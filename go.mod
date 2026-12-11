@@ -1,3 +1,3 @@
-module github.com/riteshsaxena/nexgo
+module github.com/riteshsaxena/xenon
 
 go 1.27

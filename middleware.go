@@ -1,4 +1,4 @@
-package nexgo
+package xenon
 
 import (
 	"crypto/rand"
@@ -81,7 +81,7 @@ func CORS(o CORSOptions) Middleware {
 		o.Origins = []string{"*"}
 	}
 	if o.AllowCredentials && slices.Contains(o.Origins, "*") {
-		panic("nexgo: CORS: AllowCredentials requires explicit Origins, not \"*\"")
+		panic("xenon: CORS: AllowCredentials requires explicit Origins, not \"*\"")
 	}
 	if len(o.Methods) == 0 {
 		o.Methods = []string{"GET", "HEAD", "PUT", "PATCH", "POST", "DELETE"}

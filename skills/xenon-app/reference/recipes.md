@@ -1,6 +1,6 @@
-# NexGo recipes
+# Xenon recipes
 
-Copy-ready patterns. Each compiles against the NexGo version this skill
+Copy-ready patterns. Each compiles against the Xenon version this skill
 ships with.
 
 ## Authentication guard with injected dependencies
@@ -10,16 +10,16 @@ type AuthGuard struct{ tokens *TokenService }
 
 func NewAuthGuard(tokens *TokenService) *AuthGuard { return &AuthGuard{tokens: tokens} }
 
-func (g *AuthGuard) CanActivate(c *nexgo.Ctx) (bool, error) {
+func (g *AuthGuard) CanActivate(c *xenon.Ctx) (bool, error) {
 	token, ok := strings.CutPrefix(c.Header("Authorization"), "Bearer ")
 	if !ok {
-		return false, nexgo.Unauthorized("missing bearer token") // 401 instead of the default 403
+		return false, xenon.Unauthorized("missing bearer token") // 401 instead of the default 403
 	}
 	user, err := g.tokens.Verify(c.Context(), token)
 	if err != nil {
-		return false, nexgo.Unauthorized("invalid token")
+		return false, xenon.Unauthorized("invalid token")
 	}
-	c.Set("user", user) // read later with nexgo.Local[*User](c, "user")
+	c.Set("user", user) // read later with xenon.Local[*User](c, "user")
 	return true, nil
 }
 
@@ -27,26 +27,26 @@ func (g *AuthGuard) CanActivate(c *nexgo.Ctx) (bool, error) {
 func (g *AuthGuard) OpenAPISecurity() string { return "bearer" }
 ```
 
-Use it per route (`nexgo.Guards(NewAuthGuard)`), per group
+Use it per route (`xenon.Guards(NewAuthGuard)`), per group
 (`g.UseGuards(NewAuthGuard)`) or globally (`app.UseGlobalGuards(NewAuthGuard)`).
-Passing the constructor lets NexGo inject `*TokenService` from the module.
+Passing the constructor lets Xenon inject `*TokenService` from the module.
 
 ## Role checks with route metadata
 
 ```go
-func Roles(roles ...string) nexgo.RouteOption { return nexgo.Meta("roles", roles) }
+func Roles(roles ...string) xenon.RouteOption { return xenon.Meta("roles", roles) }
 
-var RolesGuard = nexgo.GuardFunc(func(c *nexgo.Ctx) (bool, error) {
+var RolesGuard = xenon.GuardFunc(func(c *xenon.Ctx) (bool, error) {
 	required, _ := c.Meta("roles").([]string)
 	if len(required) == 0 {
 		return true, nil
 	}
-	user, ok := nexgo.Local[*User](c, "user")
+	user, ok := xenon.Local[*User](c, "user")
 	return ok && slices.Contains(required, user.Role), nil
 })
 
 // r.UseGuards(NewAuthGuard, RolesGuard)
-// r.Delete("/:id", nexgo.Handle(c.remove), Roles("admin"), nexgo.HTTPCode(204))
+// r.Delete("/:id", xenon.Handle(c.remove), Roles("admin"), xenon.HTTPCode(204))
 ```
 
 ## Interceptor: timing, caching, mapping results
@@ -54,7 +54,7 @@ var RolesGuard = nexgo.GuardFunc(func(c *nexgo.Ctx) (bool, error) {
 ```go
 type Timing struct{}
 
-func (Timing) Intercept(c *nexgo.Ctx, next nexgo.CallHandler) (any, error) {
+func (Timing) Intercept(c *xenon.Ctx, next xenon.CallHandler) (any, error) {
 	start := time.Now()
 	res, err := next(c) // skip calling next to short-circuit (e.g. return a cached value)
 	c.SetHeader("X-Response-Time", time.Since(start).String())
@@ -65,7 +65,7 @@ func (Timing) Intercept(c *nexgo.Ctx, next nexgo.CallHandler) (any, error) {
 ## Pipe: normalize input after validation
 
 ```go
-var TrimStrings = nexgo.PipeFunc(func(c *nexgo.Ctx, v any) error {
+var TrimStrings = xenon.PipeFunc(func(c *xenon.Ctx, v any) error {
 	if dto, ok := v.(*CreateOrderDto); ok { // v is a pointer to the DTO
 		dto.Customer = strings.TrimSpace(dto.Customer)
 	}
@@ -78,7 +78,7 @@ For checks across several fields, give the DTO a method instead:
 ```go
 func (d *DateRange) Validate() error {
 	if d.To.Before(d.From) {
-		return nexgo.BadRequest("to must be after from")
+		return xenon.BadRequest("to must be after from")
 	}
 	return nil
 }
@@ -89,9 +89,9 @@ func (d *DateRange) Validate() error {
 ```go
 var ErrInsufficientFunds = errors.New("insufficient funds")
 
-var DomainErrors = nexgo.FilterFunc(func(c *nexgo.Ctx, err error) error {
+var DomainErrors = xenon.FilterFunc(func(c *xenon.Ctx, err error) error {
 	if errors.Is(err, ErrInsufficientFunds) {
-		return nexgo.UnprocessableEntity("insufficient funds") // hand a new error to the next filter
+		return xenon.UnprocessableEntity("insufficient funds") // hand a new error to the next filter
 	}
 	return err // not ours: pass it on
 })
@@ -109,8 +109,8 @@ type apiError struct {
 	Message string `json:"message"`
 }
 
-var ValidationFormat = nexgo.FilterFunc(func(c *nexgo.Ctx, err error) error {
-	var ve *nexgo.ValidationError
+var ValidationFormat = xenon.FilterFunc(func(c *xenon.Ctx, err error) error {
+	var ve *xenon.ValidationError
 	if !errors.As(err, &ve) {
 		return err
 	}
@@ -121,7 +121,7 @@ var ValidationFormat = nexgo.FilterFunc(func(c *nexgo.Ctx, err error) error {
 	return c.JSON(ve.Status, map[string]any{"errors": out})
 })
 
-// nexgo.Create(AppModule, nexgo.WithValidationStatus(422), nexgo.WithStrictBody())
+// xenon.Create(AppModule, xenon.WithValidationStatus(422), xenon.WithStrictBody())
 // app.UseGlobalFilters(ValidationFormat)
 ```
 
@@ -129,8 +129,8 @@ var ValidationFormat = nexgo.FilterFunc(func(c *nexgo.Ctx, err error) error {
 
 ```go
 type UpdateTaskDto struct {
-	DueDate    nexgo.Optional[string] `json:"dueDate" validate:"datetime=2006-01-02" message:"Due date must use YYYY-MM-DD"`
-	AssigneeID nexgo.Optional[int]    `json:"assigneeId" validate:"min=1"`
+	DueDate    xenon.Optional[string] `json:"dueDate" validate:"datetime=2006-01-02" message:"Due date must use YYYY-MM-DD"`
+	AssigneeID xenon.Optional[int]    `json:"assigneeId" validate:"min=1"`
 }
 
 // !in.DueDate.Present: keep; in.DueDate.Null: clear; else set in.DueDate.Value
@@ -143,10 +143,10 @@ type RateLimit struct{ limiter *Limiter }
 
 func NewRateLimit(l *Limiter) *RateLimit { return &RateLimit{limiter: l} }
 
-func (m *RateLimit) Wrap(next nexgo.HandlerFunc) nexgo.HandlerFunc {
-	return func(c *nexgo.Ctx) error {
+func (m *RateLimit) Wrap(next xenon.HandlerFunc) xenon.HandlerFunc {
+	return func(c *xenon.Ctx) error {
 		if !m.limiter.Allow(c.Request.RemoteAddr) {
-			return nexgo.TooManyRequests("slow down")
+			return xenon.TooManyRequests("slow down")
 		}
 		return next(c)
 	}
@@ -155,7 +155,7 @@ func (m *RateLimit) Wrap(next nexgo.HandlerFunc) nexgo.HandlerFunc {
 // app.Use(NewRateLimit) or r.Use(NewRateLimit)
 ```
 
-Standard `net/http` middleware works with `nexgo.FromHTTP(mw)`, but native
+Standard `net/http` middleware works with `xenon.FromHTTP(mw)`, but native
 middleware is faster.
 
 ## Typed configuration
@@ -168,10 +168,10 @@ type Config struct {
 	Origins     []string      `env:"CORS_ORIGINS"` // comma-separated
 }
 
-// Once, in a variable: var ConfigModule = nexgo.ConfigModule[Config](nexgo.EnvFiles(".env"))
-// Root module:         Imports: []*nexgo.ModuleDef{ConfigModule}
+// Once, in a variable: var ConfigModule = xenon.ConfigModule[Config](xenon.EnvFiles(".env"))
+// Root module:         Imports: []*xenon.ModuleDef{ConfigModule}
 // Anywhere: func NewDB(cfg *Config) (*DB, error)
-// In main:  cfg := nexgo.MustGet[*Config](app); app.Listen(":" + strconv.Itoa(cfg.Port))
+// In main:  cfg := xenon.MustGet[*Config](app); app.Listen(":" + strconv.Itoa(cfg.Port))
 ```
 
 `Create` fails with every invalid or missing variable listed.
@@ -197,14 +197,14 @@ func (d *Database) OnApplicationShutdown(ctx context.Context, signal string) err
 ## OpenAPI and docs
 
 ```go
-app, err := nexgo.Create(AppModule, nexgo.WithOpenAPI(nexgo.OpenAPIOptions{
+app, err := xenon.Create(AppModule, xenon.WithOpenAPI(xenon.OpenAPIOptions{
 	Title:           "Orders API",
 	Version:         "1.0.0",
-	SecuritySchemes: map[string]nexgo.SecurityScheme{"bearer": nexgo.BearerAuth("JWT")},
+	SecuritySchemes: map[string]xenon.SecurityScheme{"bearer": xenon.BearerAuth("JWT")},
 }))
 // Serves /openapi.json and /docs. Everything is inferred from typed handlers.
 // Refine with route options:
-// r.Get("/:id", nexgo.Handle(c.findOne), nexgo.Summary("Get an order"), nexgo.Returns(404, nexgo.ErrorBody{}))
+// r.Get("/:id", xenon.Handle(c.findOne), xenon.Summary("Get an order"), xenon.Returns(404, xenon.ErrorBody{}))
 ```
 
 Add `doc:"..."` struct tags for field descriptions. Raw
@@ -213,15 +213,15 @@ Add `doc:"..."` struct tags for field descriptions. Raw
 ## Tests
 
 ```go
-func newTestAPI(t *testing.T, opts ...nexgo.Option) *nexgotest.Client {
+func newTestAPI(t *testing.T, opts ...xenon.Option) *xenontest.Client {
 	t.Helper()
-	opts = append(opts, nexgo.WithLogger(slog.New(slog.DiscardHandler)), nexgo.WithQuietRoutes())
+	opts = append(opts, xenon.WithLogger(slog.New(slog.DiscardHandler)), xenon.WithQuietRoutes())
 	app, err := NewApp(opts...) // the same setup function main uses
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { app.Close(context.Background()) })
-	return nexgotest.New(t, app)
+	return xenontest.New(t, app)
 }
 
 type fakeRepo struct{ orders.OrderRepository } // embed: unimplemented methods panic if called
@@ -231,7 +231,7 @@ func (fakeRepo) Get(context.Context, int) (orders.Order, bool, error) {
 }
 
 func TestGetOrder(t *testing.T) {
-	api := newTestAPI(t, nexgo.Override[orders.OrderRepository](fakeRepo{}))
+	api := newTestAPI(t, xenon.Override[orders.OrderRepository](fakeRepo{}))
 	api.Get("/api/orders/7").ExpectStatus(200).ExpectJSON(`{"id":7,"customer":"Fake","total":0,"status":""}`)
 	api.Get("/api/orders/abc").ExpectStatus(400).ExpectBodyContains("id must be a valid int")
 }

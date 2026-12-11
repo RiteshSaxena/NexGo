@@ -1,4 +1,4 @@
-package nexgo
+package xenon
 
 import (
 	"fmt"
@@ -76,11 +76,11 @@ type FieldError struct {
 }
 
 // ValidationError reports input that failed validation, with one FieldError
-// per failure. NexGo returns it for failed `validate` rules and, with
+// per failure. Xenon returns it for failed `validate` rules and, with
 // WithStrictBody, for unknown body keys. Return one from a DTO's Validate
 // method (or anywhere else) for checks of your own:
 //
-//	return nexgo.NewValidationError(nexgo.FieldError{Field: "to", Rule: "after", Message: "to must be after from"})
+//	return xenon.NewValidationError(xenon.FieldError{Field: "to", Rule: "after", Message: "to must be after from"})
 //
 // By default it is sent like any HTTPError:
 //
@@ -89,13 +89,13 @@ type FieldError struct {
 // errors.As finds it as either a *ValidationError or an *HTTPError, so an
 // exception filter can send its own format:
 //
-//	var ve *nexgo.ValidationError
+//	var ve *xenon.ValidationError
 //	if errors.As(err, &ve) {
 //		return c.JSON(ve.Status, MyErrors{Errors: ve.Errors})
 //	}
 type ValidationError struct {
 	// Status is the response status. Zero means the app's validation status
-	// (400, or what WithValidationStatus sets); NexGo fills it in before
+	// (400, or what WithValidationStatus sets); Xenon fills it in before
 	// exception filters run.
 	Status int
 	Errors []FieldError

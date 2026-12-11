@@ -1,4 +1,4 @@
-package nexgo
+package xenon
 
 import (
 	"context"
@@ -534,7 +534,7 @@ func TestInputMisconfigurationFailsAtInit(t *testing.T) {
 	}{
 		"bad default":   {"/x", Handle(func(c *Ctx, in badDefaultIn) (string, error) { return "", nil }), `default "abc" for page is not a valid int`},
 		"wrong param":   {"/orgs/:id", Handle(func(c *Ctx, in wrongParamIn) (string, error) { return "", nil }), `param:"orgId" but the path has no :orgId (it has :id)`},
-		"nested source": {"/x", Handle(func(c *Ctx, in nestedSourceIn) (string, error) { return "", nil }), `nexgo.nestedSourceIn.Filter: nested struct has query/param/header tags`},
+		"nested source": {"/x", Handle(func(c *Ctx, in nestedSourceIn) (string, error) { return "", nil }), `xenon.nestedSourceIn.Filter: nested struct has query/param/header tags`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctrl := ctrlFunc(func(r *Router) { r.Get(tc.path, tc.handler) })

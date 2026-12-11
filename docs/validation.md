@@ -1,6 +1,6 @@
 # Request input and validation
 
-Typed handlers receive their input as a struct (a DTO). NexGo fills it from
+Typed handlers receive their input as a struct (a DTO). Xenon fills it from
 the request, converts each value to the field's type, validates it, and only
 then calls your handler.
 
@@ -14,9 +14,9 @@ type ListOrdersInput struct {
 	TraceID string   `header:"X-Trace-Id"`
 }
 
-func (c *OrdersController) list(ctx *nexgo.Ctx, in ListOrdersInput) ([]Order, error) { ... }
+func (c *OrdersController) list(ctx *xenon.Ctx, in ListOrdersInput) ([]Order, error) { ... }
 
-r.Get("/orgs/:orgId/orders", nexgo.Handle(c.list))
+r.Get("/orgs/:orgId/orders", xenon.Handle(c.list))
 ```
 
 `GET /orgs/acme/orders?status=paid&page=2&tag=a&tag=b` produces
@@ -99,7 +99,7 @@ type ListUsersInput struct {
 
 ## JSON bodies
 
-If the struct has any field without a source tag, NexGo decodes the request
+If the struct has any field without a source tag, Xenon decodes the request
 body as JSON into it:
 
 ```go
@@ -114,8 +114,8 @@ type UpdateUserInput struct {
 - A request with no body skips decoding. Use `required` to insist on fields.
 - `Content-Type` must be `application/json`, a `+json` type, or absent, in any letter case. Anything else gets `415 Unsupported Media Type`.
 - Malformed JSON gets `400` with `"invalid JSON body"`.
-- Bodies over 4 MiB get `413`. Change the limit for the app with `nexgo.WithMaxBodySize(n)`, or for one route with `nexgo.BodyLimit(n)`.
-- JSON keys must match the `json` names exactly (matching is case-sensitive). Unknown keys are ignored unless the app uses `nexgo.WithStrictBody()`, which rejects them with a [validation error](#validation-errors) naming the key (`items.0.colour is not an allowed field`, rule `unknown`). Decoding stops at the first unknown key, so only that one is reported. `WithStrictBody` needs the built-in JSON codec.
+- Bodies over 4 MiB get `413`. Change the limit for the app with `xenon.WithMaxBodySize(n)`, or for one route with `xenon.BodyLimit(n)`.
+- JSON keys must match the `json` names exactly (matching is case-sensitive). Unknown keys are ignored unless the app uses `xenon.WithStrictBody()`, which rejects them with a [validation error](#validation-errors) naming the key (`items.0.colour is not an allowed field`, rule `unknown`). Decoding stops at the first unknown key, so only that one is reported. `WithStrictBody` needs the built-in JSON codec.
 
 ## Validation rules
 
@@ -201,18 +201,18 @@ A `message` tag on a field without `validate` rules is a startup error.
 Validation failures are `400` by default. Change it for the whole app:
 
 ```go
-app, err := nexgo.Create(AppModule, nexgo.WithValidationStatus(http.StatusUnprocessableEntity))
+app, err := xenon.Create(AppModule, xenon.WithValidationStatus(http.StatusUnprocessableEntity))
 ```
 
 This covers failed rules, unknown keys under `WithStrictBody`, errors from
-`Validate()` methods, and any `*nexgo.ValidationError` your code returns.
+`Validate()` methods, and any `*xenon.ValidationError` your code returns.
 Malformed JSON and values that can't be converted (`?page=abc` for an
 `int`) stay `400`. The OpenAPI document lists the status next to `400`.
 
 ### Field details and your own error format
 
-Each failure is a `nexgo.FieldError`, collected in a
-`*nexgo.ValidationError`:
+Each failure is a `xenon.FieldError`, collected in a
+`*xenon.ValidationError`:
 
 ```go
 type FieldError struct {
@@ -232,8 +232,8 @@ type apiError struct {
 	Message string `json:"message"`
 }
 
-var ValidationFormat = nexgo.FilterFunc(func(c *nexgo.Ctx, err error) error {
-	var ve *nexgo.ValidationError
+var ValidationFormat = xenon.FilterFunc(func(c *xenon.Ctx, err error) error {
+	var ve *xenon.ValidationError
 	if !errors.As(err, &ve) {
 		return err // not a validation error: let the next filter handle it
 	}
@@ -247,14 +247,14 @@ var ValidationFormat = nexgo.FilterFunc(func(c *nexgo.Ctx, err error) error {
 // app.UseGlobalFilters(ValidationFormat)
 ```
 
-`errors.As` also finds a `ValidationError` as an `*nexgo.HTTPError` whose
+`errors.As` also finds a `ValidationError` as an `*xenon.HTTPError` whose
 `Message` is the list of messages, so filters written for `HTTPError` keep
 working.
 
 ## Custom validation
 
 For rules that involve several fields or outside logic, implement
-`nexgo.Validatable` on the DTO. It runs after the tag rules pass:
+`xenon.Validatable` on the DTO. It runs after the tag rules pass:
 
 ```go
 type DateRange struct {
@@ -264,7 +264,7 @@ type DateRange struct {
 
 func (d DateRange) Validate() error {
 	if d.To.Before(d.From) {
-		return nexgo.NewValidationError(nexgo.FieldError{
+		return xenon.NewValidationError(xenon.FieldError{
 			Field: "to", Rule: "after", Param: "from", Message: "to must not be before from",
 		})
 	}
@@ -272,10 +272,10 @@ func (d DateRange) Validate() error {
 }
 ```
 
-Return a `*nexgo.ValidationError` to name the field. A plain error becomes
+Return a `*xenon.ValidationError` to name the field. A plain error becomes
 one with Rule `validate` and no field, so its `message` is `[err.Error()]`.
 Either way it gets the app's validation status. Return an
-`*nexgo.HTTPError` to choose the status and message yourself.
+`*xenon.HTTPError` to choose the status and message yourself.
 
 A `ValidationError` returned from a handler or service gets the app's
 validation status too, as long as it is returned as is. If you wrap it
@@ -284,16 +284,16 @@ validation status too, as long as it is returned as is. If you wrap it
 ## Partial updates: `Optional`
 
 A pointer can't tell a key that was left out from one sent as `null`.
-`nexgo.Optional[T]` can:
+`xenon.Optional[T]` can:
 
 ```go
 type UpdateTaskDto struct {
-	Title      nexgo.Optional[string] `json:"title"      validate:"min=1,max=200"`
-	DueDate    nexgo.Optional[string] `json:"dueDate"    validate:"datetime=2006-01-02"`
-	AssigneeID nexgo.Optional[int]    `json:"assigneeId" validate:"min=1"`
+	Title      xenon.Optional[string] `json:"title"      validate:"min=1,max=200"`
+	DueDate    xenon.Optional[string] `json:"dueDate"    validate:"datetime=2006-01-02"`
+	AssigneeID xenon.Optional[int]    `json:"assigneeId" validate:"min=1"`
 }
 
-func (c *TasksController) update(ctx *nexgo.Ctx, in UpdateTaskDto) (*Task, error) {
+func (c *TasksController) update(ctx *xenon.Ctx, in UpdateTaskDto) (*Task, error) {
 	switch {
 	case !in.DueDate.Present: // left out: keep the current due date
 	case in.DueDate.Null: // null: clear it
@@ -310,7 +310,7 @@ func (c *TasksController) update(ctx *nexgo.Ctx, in UpdateTaskDto) (*Task, error
 | `{"dueDate":"2026-01-05"}` | true | false | `"2026-01-05"` |
 
 - **Validation:** rules apply to `Value` when one was sent. Left out and `null` pass them. `required` rejects both. Nested structs in `Value` are validated too.
-- **Helpers:** `in.Title.Get()` returns the value and whether one was sent. `nexgo.Some(v)` builds a present value.
+- **Helpers:** `in.Title.Get()` returns the value and whether one was sent. `xenon.Some(v)` builds a present value.
 - **Encoding:** a left-out or `null` `Optional` encodes as `null`, and with `omitzero` a left-out one is skipped.
 - **OpenAPI:** the field is documented as its value's schema or `null`.
 - **Limits:** `Optional` is for JSON body fields. On a `param`, `query` or `header` field it is a startup error; use a pointer there. It works with the built-in codec and any codec that calls `UnmarshalJSON`.
@@ -321,5 +321,5 @@ use a [pipe](pipeline.md#pipes) or do the check in the service.
 
 ## Turning validation off
 
-`nexgo.WithoutValidation()` disables `validate` tags application-wide.
+`xenon.WithoutValidation()` disables `validate` tags application-wide.
 `Validate()` methods still run.

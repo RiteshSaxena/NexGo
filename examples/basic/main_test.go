@@ -7,25 +7,25 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/riteshsaxena/nexgo"
-	"github.com/riteshsaxena/nexgo/examples/basic/config"
-	"github.com/riteshsaxena/nexgo/examples/basic/users"
-	"github.com/riteshsaxena/nexgo/nexgotest"
+	"github.com/riteshsaxena/xenon"
+	"github.com/riteshsaxena/xenon/examples/basic/config"
+	"github.com/riteshsaxena/xenon/examples/basic/users"
+	"github.com/riteshsaxena/xenon/xenontest"
 )
 
 // Tests use fixed tokens instead of reading the environment.
 var testCfg = &config.Config{Port: 3000, AdminToken: "admin-token", UserToken: "user-token"}
 
-func newTestAPI(t *testing.T, opts ...nexgo.Option) *nexgotest.Client {
+func newTestAPI(t *testing.T, opts ...xenon.Option) *xenontest.Client {
 	t.Helper()
-	opts = append(opts, nexgo.WithLogger(slog.New(slog.DiscardHandler)), nexgo.WithQuietRoutes(),
-		nexgo.Override(testCfg))
+	opts = append(opts, xenon.WithLogger(slog.New(slog.DiscardHandler)), xenon.WithQuietRoutes(),
+		xenon.Override(testCfg))
 	app, err := NewApp(opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { app.Close(context.Background()) })
-	return nexgotest.New(t, app)
+	return xenontest.New(t, app)
 }
 
 func TestUsersFlow(t *testing.T) {
@@ -93,7 +93,7 @@ func (fakeRepo) Get(context.Context, int) (users.User, bool, error) {
 }
 
 func TestOverrideProvider(t *testing.T) {
-	api := newTestAPI(t, nexgo.Override[users.UserRepository](fakeRepo{}))
+	api := newTestAPI(t, xenon.Override[users.UserRepository](fakeRepo{}))
 	api.Get("/api/users/7").
 		ExpectStatus(200).
 		ExpectJSON(`{"id":7,"name":"Fake","email":"","role":""}`)
@@ -122,8 +122,8 @@ func TestOpenAPIDocument(t *testing.T) {
 func TestConfigFromEnvironment(t *testing.T) {
 	t.Setenv("ADMIN_TOKEN", "short")
 	t.Setenv("PORT", "http")
-	_, err := nexgo.Create(AppModule, nexgo.WithLogger(slog.New(slog.DiscardHandler)))
-	var ce *nexgo.ConfigError
+	_, err := xenon.Create(AppModule, xenon.WithLogger(slog.New(slog.DiscardHandler)))
+	var ce *xenon.ConfigError
 	if !errors.As(err, &ce) || strings.Join(ce.Problems, "; ") != "PORT must be a valid int; ADMIN_TOKEN must be longer than or equal to 8 characters" {
 		t.Fatalf("got %v", err)
 	}

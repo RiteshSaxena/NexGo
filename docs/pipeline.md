@@ -12,7 +12,7 @@ request
   ├─ global middleware            app.Use(...)              runs for every request, even 404s
   ├─ routing
   ├─ controller/group middleware  r.Use(...)
-  ├─ route middleware             nexgo.Middlewares(...)
+  ├─ route middleware             xenon.Middlewares(...)
   ├─ guards                       global → controller → group → route
   ├─ interceptors (before)        global → controller → group → route
   │    ├─ bind input → validate → Validate() → pipes      (typed handlers only)
@@ -31,7 +31,7 @@ single function call.
 |---|---|---|---|---|---|
 | Application | `app.Use` | `app.UseGlobalGuards` | `app.UseGlobalInterceptors` | `app.UseGlobalPipes` | `app.UseGlobalFilters` |
 | Controller or group | `r.Use` | `r.UseGuards` | `r.UseInterceptors` | `r.UsePipes` | `r.UseFilters` |
-| Single route | `nexgo.Middlewares` | `nexgo.Guards` | `nexgo.Interceptors` | `nexgo.Pipes` | `nexgo.Filters` |
+| Single route | `xenon.Middlewares` | `xenon.Guards` | `xenon.Interceptors` | `xenon.Pipes` | `xenon.Filters` |
 
 ## Injecting dependencies
 
@@ -41,7 +41,7 @@ three forms:
 ```go
 r.UseGuards(
 	&APIKeyGuard{key: "..."},                                   // 1. an instance
-	func(c *nexgo.Ctx) (bool, error) { return true, nil },      // 2. a plain function
+	func(c *xenon.Ctx) (bool, error) { return true, nil },      // 2. a plain function
 	NewAuthGuard,                                               // 3. a constructor
 )
 ```
@@ -71,22 +71,22 @@ func RoleGuard(role string) func(*Users) *roleGuard {
 	return func(u *Users) *roleGuard { return &roleGuard{users: u, role: role} }
 }
 
-r.Get("/admin", h, nexgo.Guards(RoleGuard("admin")))
-r.Get("/staff", h, nexgo.Guards(RoleGuard("staff"))) // a separate guard
+r.Get("/admin", h, xenon.Guards(RoleGuard("admin")))
+r.Get("/staff", h, xenon.Guards(RoleGuard("staff"))) // a separate guard
 ```
 
-For middleware, the constructor returns either a `nexgo.Middleware` or a
-type with a `Wrap` method (`nexgo.MiddlewareHandler`):
+For middleware, the constructor returns either a `xenon.Middleware` or a
+type with a `Wrap` method (`xenon.MiddlewareHandler`):
 
 ```go
 type RateLimit struct{ store *redis.Client }
 
 func NewRateLimit(store *redis.Client) *RateLimit { return &RateLimit{store: store} }
 
-func (m *RateLimit) Wrap(next nexgo.HandlerFunc) nexgo.HandlerFunc {
-	return func(c *nexgo.Ctx) error {
+func (m *RateLimit) Wrap(next xenon.HandlerFunc) xenon.HandlerFunc {
+	return func(c *xenon.Ctx) error {
 		if !m.allow(c) {
-			return nexgo.NewHTTPError(429, "slow down")
+			return xenon.NewHTTPError(429, "slow down")
 		}
 		return next(c)
 	}
@@ -99,7 +99,7 @@ r.Use(NewRateLimit)              // or from the controller's module
 ## Middleware
 
 ```go
-type Middleware func(next nexgo.HandlerFunc) nexgo.HandlerFunc
+type Middleware func(next xenon.HandlerFunc) xenon.HandlerFunc
 ```
 
 Middleware runs before guards and wraps everything after it. It suits
@@ -107,9 +107,9 @@ cross-cutting concerns that don't depend on which route matched: logging,
 CORS, request IDs, compression, rate limiting.
 
 ```go
-func Timing() nexgo.Middleware {
-	return func(next nexgo.HandlerFunc) nexgo.HandlerFunc {
-		return func(c *nexgo.Ctx) error {
+func Timing() xenon.Middleware {
+	return func(next xenon.HandlerFunc) xenon.HandlerFunc {
+		return func(c *xenon.Ctx) error {
 			start := time.Now()
 			err := next(c)
 			metrics.Observe(c.RoutePath(), time.Since(start))
@@ -128,15 +128,15 @@ middleware go to the global filters.
 
 | | |
 |---|---|
-| `nexgo.RequestLogger()` | One structured log line per request: method, path, status and duration. 5xx responses are logged at error level. |
-| `nexgo.RequestID()` | Reuses an incoming `X-Request-Id` or generates one, sets it on the response, and stores it as `c.Get("requestId")`. |
-| `nexgo.CORS(nexgo.CORSOptions{...})` | CORS headers and preflight responses. |
+| `xenon.RequestLogger()` | One structured log line per request: method, path, status and duration. 5xx responses are logged at error level. |
+| `xenon.RequestID()` | Reuses an incoming `X-Request-Id` or generates one, sets it on the response, and stores it as `c.Get("requestId")`. |
+| `xenon.CORS(xenon.CORSOptions{...})` | CORS headers and preflight responses. |
 
 ```go
 app.Use(
-	nexgo.RequestID(),
-	nexgo.RequestLogger(),
-	nexgo.CORS(nexgo.CORSOptions{
+	xenon.RequestID(),
+	xenon.RequestLogger(),
+	xenon.CORS(xenon.CORSOptions{
 		Origins:          []string{"https://app.example.com"},
 		Headers:          []string{"Authorization", "Content-Type"},
 		AllowCredentials: true,
@@ -156,13 +156,13 @@ panics at startup instead.
 
 ### Standard `net/http` middleware
 
-Wrap any `func(http.Handler) http.Handler` with `nexgo.FromHTTP`:
+Wrap any `func(http.Handler) http.Handler` with `xenon.FromHTTP`:
 
 ```go
-app.Use(nexgo.FromHTTP(gziphandler.GzipHandler))
+app.Use(xenon.FromHTTP(gziphandler.GzipHandler))
 ```
 
-The wrapped handler gets its own `*nexgo.Ctx`, so middleware that keeps
+The wrapped handler gets its own `*xenon.Ctx`, so middleware that keeps
 running the handler after it has answered (such as `http.TimeoutHandler`)
 can't interfere with later requests. If the middleware never calls the
 handler, or answers before the handler starts, the rest of the pipeline is
@@ -186,56 +186,56 @@ authentication and authorization.
 
 ```go
 type Guard interface {
-	CanActivate(c *nexgo.Ctx) (bool, error)
+	CanActivate(c *xenon.Ctx) (bool, error)
 }
 ```
 
 - Return `true, nil` to continue.
 - Return `false, nil` to reject with `403 {"message":"Forbidden resource"}`.
-- Return an error to reject with that error, for example `nexgo.Unauthorized("invalid token")` for a 401.
+- Return an error to reject with that error, for example `xenon.Unauthorized("invalid token")` for a 401.
 
 Guards run in order, and the first rejection stops the request. A guard
 typically stores what it learned for later steps:
 
 ```go
-func (g *AuthGuard) CanActivate(c *nexgo.Ctx) (bool, error) {
+func (g *AuthGuard) CanActivate(c *xenon.Ctx) (bool, error) {
 	token, ok := strings.CutPrefix(c.Header("Authorization"), "Bearer ")
 	if !ok {
-		return false, nexgo.Unauthorized("missing bearer token")
+		return false, xenon.Unauthorized("missing bearer token")
 	}
 	user, err := g.tokens.Verify(c.Context(), token)
 	if err != nil {
-		return false, nexgo.Unauthorized("invalid token")
+		return false, xenon.Unauthorized("invalid token")
 	}
 	c.Set("user", user)
 	return true, nil
 }
 
 // later, in a handler:
-user, _ := nexgo.Local[*User](ctx, "user")
+user, _ := xenon.Local[*User](ctx, "user")
 ```
 
 ### Route metadata
 
 Guards often need to know something about the route, such as which roles
-may call it. Attach metadata with `nexgo.Meta` (per route) or `r.SetMeta`
+may call it. Attach metadata with `xenon.Meta` (per route) or `r.SetMeta`
 (per controller or group), and read it with `c.Meta`. Route values override
 group values, which override controller values.
 
 ```go
-func Roles(roles ...string) nexgo.RouteOption { return nexgo.Meta("roles", roles) }
+func Roles(roles ...string) xenon.RouteOption { return xenon.Meta("roles", roles) }
 
-var RolesGuard = nexgo.GuardFunc(func(c *nexgo.Ctx) (bool, error) {
+var RolesGuard = xenon.GuardFunc(func(c *xenon.Ctx) (bool, error) {
 	required, _ := c.Meta("roles").([]string)
 	if len(required) == 0 {
 		return true, nil
 	}
-	user, ok := nexgo.Local[*User](c, "user")
+	user, ok := xenon.Local[*User](c, "user")
 	return ok && slices.Contains(required, user.Role), nil
 })
 
 r.UseGuards(NewAuthGuard, RolesGuard)
-r.Delete("/:id", nexgo.Handle(c.remove), Roles("admin"))
+r.Delete("/:id", xenon.Handle(c.remove), Roles("admin"))
 ```
 
 ## Interceptors
@@ -245,7 +245,7 @@ the result, translate errors, or skip the handler entirely.
 
 ```go
 type Interceptor interface {
-	Intercept(c *nexgo.Ctx, next nexgo.CallHandler) (any, error)
+	Intercept(c *xenon.Ctx, next xenon.CallHandler) (any, error)
 }
 ```
 
@@ -258,7 +258,7 @@ type Interceptor interface {
 ```go
 type Envelope struct{}
 
-func (Envelope) Intercept(c *nexgo.Ctx, next nexgo.CallHandler) (any, error) {
+func (Envelope) Intercept(c *xenon.Ctx, next xenon.CallHandler) (any, error) {
 	res, err := next(c)
 	if err != nil {
 		return nil, err
@@ -270,7 +270,7 @@ func (Envelope) Intercept(c *nexgo.Ctx, next nexgo.CallHandler) (any, error) {
 **Cache responses (skipping the handler):**
 
 ```go
-func (i *CacheInterceptor) Intercept(c *nexgo.Ctx, next nexgo.CallHandler) (any, error) {
+func (i *CacheInterceptor) Intercept(c *xenon.Ctx, next xenon.CallHandler) (any, error) {
 	key := c.Request.URL.String()
 	if v, ok := i.cache.Get(key); ok {
 		return v, nil
@@ -286,7 +286,7 @@ func (i *CacheInterceptor) Intercept(c *nexgo.Ctx, next nexgo.CallHandler) (any,
 **Time the handler:**
 
 ```go
-var Timing = nexgo.InterceptorFunc(func(c *nexgo.Ctx, next nexgo.CallHandler) (any, error) {
+var Timing = xenon.InterceptorFunc(func(c *xenon.Ctx, next xenon.CallHandler) (any, error) {
 	start := time.Now()
 	res, err := next(c)
 	c.SetHeader("X-Response-Time", time.Since(start).String())
@@ -305,13 +305,13 @@ it in place.
 
 ```go
 type Pipe interface {
-	Transform(c *nexgo.Ctx, value any) error
+	Transform(c *xenon.Ctx, value any) error
 }
 ```
 
 ```go
 // Normalize emails everywhere they appear.
-var NormalizeEmail = nexgo.PipeFunc(func(c *nexgo.Ctx, v any) error {
+var NormalizeEmail = xenon.PipeFunc(func(c *xenon.Ctx, v any) error {
 	if dto, ok := v.(interface{ NormalizeEmail() }); ok {
 		dto.NormalizeEmail()
 	}
@@ -328,7 +328,7 @@ type UniqueEmailPipe struct{ users *UsersRepository }
 
 func NewUniqueEmailPipe(users *UsersRepository) *UniqueEmailPipe { return &UniqueEmailPipe{users} }
 
-func (p *UniqueEmailPipe) Transform(c *nexgo.Ctx, v any) error {
+func (p *UniqueEmailPipe) Transform(c *xenon.Ctx, v any) error {
 	dto, ok := v.(*CreateUserDto)
 	if !ok {
 		return nil
@@ -336,12 +336,12 @@ func (p *UniqueEmailPipe) Transform(c *nexgo.Ctx, v any) error {
 	if taken, err := p.users.EmailExists(c.Context(), dto.Email); err != nil {
 		return err
 	} else if taken {
-		return nexgo.Conflict("email already registered")
+		return xenon.Conflict("email already registered")
 	}
 	return nil
 }
 
-r.Post("/", nexgo.Handle(c.create), nexgo.Pipes(NewUniqueEmailPipe))
+r.Post("/", xenon.Handle(c.create), xenon.Pipes(NewUniqueEmailPipe))
 ```
 
-Pipes only run for `nexgo.Handle` routes, the ones that have an input struct.
+Pipes only run for `xenon.Handle` routes, the ones that have an input struct.

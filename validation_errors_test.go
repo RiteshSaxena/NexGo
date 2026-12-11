@@ -1,4 +1,4 @@
-package nexgo
+package xenon
 
 import (
 	"encoding/json/v2"

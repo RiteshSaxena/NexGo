@@ -1,4 +1,4 @@
-package nexgo
+package xenon
 
 import (
 	"bufio"
@@ -22,7 +22,7 @@ import (
 //		DB          DBConfig      `envPrefix:"DB_"`    // DB_HOST, DB_PORT, ...
 //	}
 //
-//	cfg, err := nexgo.LoadConfig[AppConfig]()
+//	cfg, err := xenon.LoadConfig[AppConfig]()
 
 // ConfigOption configures LoadConfig and ConfigModule.
 type ConfigOption func(*configLoader)
@@ -68,7 +68,7 @@ func LoadConfig[T any](opts ...ConfigOption) (*T, error) {
 	}
 	t := reflect.TypeFor[T]()
 	if t.Kind() != reflect.Struct {
-		return nil, fmt.Errorf("nexgo: LoadConfig: %s is not a struct", t)
+		return nil, fmt.Errorf("xenon: LoadConfig: %s is not a struct", t)
 	}
 	var fields []configField
 	if err := walkConfig(t, 0, l.prefix, &fields); err != nil {
@@ -108,8 +108,8 @@ func LoadConfig[T any](opts ...ConfigOption) (*T, error) {
 // makes *T injectable everywhere. Create fails if the configuration is
 // invalid.
 //
-//	var AppModule = nexgo.Module(nexgo.ModuleOptions{
-//		Imports: []*nexgo.ModuleDef{nexgo.ConfigModule[AppConfig](nexgo.EnvFiles(".env"))},
+//	var AppModule = xenon.Module(xenon.ModuleOptions{
+//		Imports: []*xenon.ModuleDef{xenon.ConfigModule[AppConfig](xenon.EnvFiles(".env"))},
 //	})
 func ConfigModule[T any](opts ...ConfigOption) *ModuleDef {
 	return Module(ModuleOptions{
@@ -126,7 +126,7 @@ type ConfigError struct {
 }
 
 func (e *ConfigError) Error() string {
-	return "nexgo: invalid configuration:\n  " + strings.Join(e.Problems, "\n  ")
+	return "xenon: invalid configuration:\n  " + strings.Join(e.Problems, "\n  ")
 }
 
 type configField struct {
@@ -155,7 +155,7 @@ func walkConfig(t reflect.Type, base uintptr, prefix string, out *[]configField)
 				return unexportedTag(t, f, "env")
 			}
 			if inner := configSection(f.Type); inner != nil && hasEnvTags(inner, map[reflect.Type]bool{}) {
-				return fmt.Errorf("nexgo: config field %s.%s is unexported, so the env tags inside it have no effect; export the field", t, f.Name)
+				return fmt.Errorf("xenon: config field %s.%s is unexported, so the env tags inside it have no effect; export the field", t, f.Name)
 			}
 			continue
 		}
@@ -164,9 +164,9 @@ func walkConfig(t reflect.Type, base uintptr, prefix string, out *[]configField)
 			// behind a pointer, slice, array or map would never be loaded.
 			if inner := configSection(f.Type); inner != nil && hasEnvTags(inner, map[reflect.Type]bool{}) {
 				if f.Type.Kind() == reflect.Pointer {
-					return fmt.Errorf("nexgo: config field %s.%s: %s holds env tags, but pointer sections are not loaded; use %s (a struct value)", t, f.Name, f.Type, f.Type.Elem())
+					return fmt.Errorf("xenon: config field %s.%s: %s holds env tags, but pointer sections are not loaded; use %s (a struct value)", t, f.Name, f.Type, f.Type.Elem())
 				}
-				return fmt.Errorf("nexgo: config field %s.%s: %s holds env tags, but sections in slices, arrays and maps are not loaded; "+
+				return fmt.Errorf("xenon: config field %s.%s: %s holds env tags, but sections in slices, arrays and maps are not loaded; "+
 					"use one struct field per section, or a comma-separated env value", t, f.Name, f.Type)
 			}
 			continue
@@ -175,7 +175,7 @@ func walkConfig(t reflect.Type, base uintptr, prefix string, out *[]configField)
 			if name == "-" {
 				continue
 			}
-			return fmt.Errorf("nexgo: config field %s.%s: empty env name", t, f.Name)
+			return fmt.Errorf("xenon: config field %s.%s: empty env name", t, f.Name)
 		}
 		cf := configField{name: prefix + name, def: f.Tag.Get("default"), offset: base + f.Offset, kind: f.Type.String(), isZero: zeroCheck(f.Type)}
 		var err error
@@ -199,13 +199,13 @@ func walkConfig(t reflect.Type, base uintptr, prefix string, out *[]configField)
 			cf.set, err = setterFor(f.Type)
 		}
 		if err != nil {
-			return fmt.Errorf("nexgo: config field %s.%s: %w", t, f.Name, err)
+			return fmt.Errorf("xenon: config field %s.%s: %w", t, f.Name, err)
 		}
 		var def unsafe.Pointer
 		if cf.def != "" { // a bad default is a bug in the program, not in the environment
 			def = reflect.New(f.Type).UnsafePointer()
 			if err := cf.set(def, cf.def); err != nil {
-				return fmt.Errorf("nexgo: config field %s.%s: default %q for %s is not a valid %s", t, f.Name, cf.def, cf.name, cf.kind)
+				return fmt.Errorf("xenon: config field %s.%s: default %q for %s is not a valid %s", t, f.Name, cf.def, cf.name, cf.kind)
 			}
 		}
 		var broken string // first rule the default fails
@@ -218,7 +218,7 @@ func walkConfig(t reflect.Type, base uintptr, prefix string, out *[]configField)
 				default:
 					r, err := buildRule(cf.name, f.Type, part)
 					if err != nil {
-						return fmt.Errorf("nexgo: config field %s.%s: %w", t, f.Name, err)
+						return fmt.Errorf("xenon: config field %s.%s: %w", t, f.Name, err)
 					}
 					if def != nil && !r.check(def) && broken == "" {
 						broken = part
@@ -228,11 +228,11 @@ func walkConfig(t reflect.Type, base uintptr, prefix string, out *[]configField)
 			}
 		}
 		if broken != "" && !(cf.omitempty && cf.isZero(def)) {
-			return fmt.Errorf("nexgo: config field %s.%s: %w", t, f.Name, defaultBreaksRule(cf.def, broken))
+			return fmt.Errorf("xenon: config field %s.%s: %w", t, f.Name, defaultBreaksRule(cf.def, broken))
 		}
 		if msg, ok := f.Tag.Lookup("message"); ok {
 			if len(cf.rules) == 0 {
-				return fmt.Errorf("nexgo: config field %s.%s has a message tag but no validate rules for it to replace", t, f.Name)
+				return fmt.Errorf("xenon: config field %s.%s has a message tag but no validate rules for it to replace", t, f.Name)
 			}
 			for i := range cf.rules {
 				cf.rules[i].msg, cf.rules[i].custom = msg, true
@@ -329,11 +329,11 @@ func readEnvFile(path string) (map[string]string, error) {
 		k, v, ok := strings.Cut(line, "=")
 		k = strings.TrimSpace(k)
 		if !ok || k == "" {
-			return nil, fmt.Errorf("nexgo: %s:%d: expected KEY=VALUE", path, n)
+			return nil, fmt.Errorf("xenon: %s:%d: expected KEY=VALUE", path, n)
 		}
 		v, err := envValue(v)
 		if err != nil {
-			return nil, fmt.Errorf("nexgo: %s:%d: %s: %w", path, n, k, err)
+			return nil, fmt.Errorf("xenon: %s:%d: %s: %w", path, n, k, err)
 		}
 		vals[k] = v
 	}

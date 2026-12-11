@@ -1,4 +1,4 @@
-package nexgo
+package xenon
 
 import (
 	"context"
@@ -39,7 +39,7 @@ var encodeOpts = jsontext.AllowInvalidUTF8(true)
 func (stdJSON) Encode(w io.Writer, v any) error { return json.MarshalWrite(w, v, encodeOpts) }
 func (stdJSON) Decode(r io.Reader, v any) error { return json.UnmarshalRead(r, v) }
 
-// App is a NexGo application. It implements
+// App is a Xenon application. It implements
 // http.Handler, so it plugs into any Go server, test or serverless adapter.
 type App struct {
 	openapiState
@@ -141,7 +141,7 @@ func WithoutValidation() Option { return func(a *App) { a.validate = false } }
 // for an int field) stay 400.
 func WithValidationStatus(status int) Option {
 	if status < 400 || status > 599 {
-		panic(fmt.Sprintf("nexgo: WithValidationStatus(%d): the status must be a 4xx or 5xx code", status))
+		panic(fmt.Sprintf("xenon: WithValidationStatus(%d): the status must be a 4xx or 5xx code", status))
 	}
 	return func(a *App) { a.validationStatus = status }
 }
@@ -167,7 +167,7 @@ func WithQuietRoutes() Option { return func(a *App) { a.quietRoutes = true } }
 // Override replaces provider T with value before anything is constructed,
 // which is how tests swap in fakes:
 //
-//	app, _ := nexgo.Create(AppModule, nexgo.Override[UserRepository](fakeRepo{}))
+//	app, _ := xenon.Create(AppModule, xenon.Override[UserRepository](fakeRepo{}))
 func Override[T any](value T) Option {
 	return func(a *App) {
 		v := reflect.New(reflect.TypeFor[T]()).Elem()
@@ -179,9 +179,9 @@ func Override[T any](value T) Option {
 // New returns an App without modules or dependency injection. Add routes on
 // the App itself and register controllers you have built yourself:
 //
-//	app := nexgo.New()
-//	app.Get("/health", func(c *nexgo.Ctx) error { return c.Text(200, "ok") })
-//	app.Post("/users", nexgo.Handle(users.Create), nexgo.Guards(auth))
+//	app := xenon.New()
+//	app.Get("/health", func(c *xenon.Ctx) error { return c.Text(200, "ok") })
+//	app.Post("/users", xenon.Handle(users.Create), xenon.Guards(auth))
 //	app.Register(NewOrdersController(db))
 //	app.Listen(":3000")
 //
@@ -216,7 +216,7 @@ func Create(root *ModuleDef, opts ...Option) (*App, error) {
 		o(a)
 	}
 	if _, std := a.codec.(stdJSON); a.strictBody && !std {
-		return nil, errors.New("nexgo: WithStrictBody needs the built-in JSON codec, but WithJSONCodec sets another; " +
+		return nil, errors.New("xenon: WithStrictBody needs the built-in JSON codec, but WithJSONCodec sets another; " +
 			"reject unknown keys in your codec instead, or drop one of the options")
 	}
 	a.pool.New = func() any { return &Ctx{app: a} }
@@ -241,7 +241,7 @@ func runOnModuleInit(insts []any) error {
 	for _, inst := range insts {
 		if h, ok := inst.(OnModuleInit); ok {
 			if err := h.OnModuleInit(ctx); err != nil {
-				return fmt.Errorf("nexgo: OnModuleInit of %T: %w", inst, err)
+				return fmt.Errorf("xenon: OnModuleInit of %T: %w", inst, err)
 			}
 		}
 	}
@@ -253,7 +253,7 @@ func Get[T any](a *App) (T, error) {
 	var zero T
 	v, ok := a.c.find(reflect.TypeFor[T]())
 	if !ok {
-		return zero, fmt.Errorf("nexgo: no provider for %s", reflect.TypeFor[T]())
+		return zero, fmt.Errorf("xenon: no provider for %s", reflect.TypeFor[T]())
 	}
 	return v.Interface().(T), nil
 }
@@ -397,7 +397,7 @@ func (a *App) Register(ctrls ...Controller) *App {
 
 func (a *App) mustConfigure(method string) {
 	if a.initStarted.Load() {
-		panic("nexgo: " + method + " called after the application was initialized; " +
+		panic("xenon: " + method + " called after the application was initialized; " +
 			"configure the app before Init, Listen, Serve or the first request")
 	}
 }
@@ -455,7 +455,7 @@ func (a *App) init() error {
 	}
 	for _, rd := range a.directDefs {
 		if err := a.compileRoute(a.root, "App", rd); err != nil {
-			return fmt.Errorf("nexgo: App %s %s: %w", rd.method, rd.path, err)
+			return fmt.Errorf("xenon: App %s %s: %w", rd.method, rd.path, err)
 		}
 	}
 	a.routesReady.Store(true) // app.OpenAPI() works from here on, even inside Init
@@ -474,7 +474,7 @@ func (a *App) init() error {
 	for _, inst := range a.c.instances {
 		if h, ok := inst.(OnApplicationBootstrap); ok {
 			if err := h.OnApplicationBootstrap(ctx); err != nil {
-				return fmt.Errorf("nexgo: OnApplicationBootstrap of %T: %w", inst, err)
+				return fmt.Errorf("xenon: OnApplicationBootstrap of %T: %w", inst, err)
 			}
 		}
 	}
@@ -488,7 +488,7 @@ func (a *App) mountController(m *moduleInst, ctrl Controller) error {
 	name := reflect.TypeOf(ctrl).String()
 	for _, rd := range defs {
 		if err := a.compileRoute(m, name, rd); err != nil {
-			return fmt.Errorf("nexgo: %s %s %s: %w", name, rd.method, rd.path, err)
+			return fmt.Errorf("xenon: %s %s %s: %w", name, rd.method, rd.path, err)
 		}
 	}
 	return nil
@@ -825,7 +825,7 @@ func resolveOne[T any](a *App, m *moduleInst, item any, kind string) (T, error) 
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !a.ready.Load() {
 		if err := a.Init(); err != nil {
-			a.logger.Error("nexgo: init failed", "err", err)
+			a.logger.Error("xenon: init failed", "err", err)
 			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 			return
 		}
@@ -992,7 +992,7 @@ func (a *App) Serve(ln net.Listener) error {
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(ln) }()
-	a.logger.Info("NexGo application successfully started", "addr", ln.Addr().String())
+	a.logger.Info("Xenon application successfully started", "addr", ln.Addr().String())
 
 	sigCh := make(chan os.Signal, 1)
 	notifySignals(sigCh)
@@ -1070,7 +1070,7 @@ func (a *App) shutdown(ctx context.Context, signal string) error {
 	if !first {
 		// A later caller only stops waiting; the shutdown keeps the time the
 		// first caller gave it.
-		return fmt.Errorf("nexgo: stopped waiting for shutdown, still %s: %w", step, ctx.Err())
+		return fmt.Errorf("xenon: stopped waiting for shutdown, still %s: %w", step, ctx.Err())
 	}
 	// The shutdown's own time is up and something is stuck. Don't let it hang
 	// the caller (or the process, when Serve is shutting down after a
@@ -1082,7 +1082,7 @@ func (a *App) shutdown(ctx context.Context, signal string) error {
 	if srv != nil {
 		srv.Close()
 	}
-	return fmt.Errorf("nexgo: shutdown did not finish in time, still %s: %w", step, ctx.Err())
+	return fmt.Errorf("xenon: shutdown did not finish in time, still %s: %w", step, ctx.Err())
 }
 
 // shutdownGrace is how long a timed-out shutdown waits for steps to notice
@@ -1097,7 +1097,7 @@ func (a *App) setShutdownStep(s string) { a.shutdownAt.Store(&s) }
 func runHook(x any, name string, fn func() error) (err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			err = fmt.Errorf("nexgo: %T.%s panicked: %v", x, name, rec)
+			err = fmt.Errorf("xenon: %T.%s panicked: %v", x, name, rec)
 		}
 	}()
 	return fn()
@@ -1132,7 +1132,7 @@ func (a *App) runShutdown(ctx context.Context, signal string) {
 		a.setShutdownStep("waiting for in-flight requests")
 		if err := srv.Shutdown(ctx); err != nil {
 			srv.Close() // Shutdown leaves the busy connections open when ctx ends
-			errs = append(errs, fmt.Errorf("nexgo: in-flight requests did not finish in time and their connections were closed: %w", err))
+			errs = append(errs, fmt.Errorf("xenon: in-flight requests did not finish in time and their connections were closed: %w", err))
 		}
 	}
 	a.setShutdownStep("running OnApplicationShutdown hooks (one may be ignoring its context)")

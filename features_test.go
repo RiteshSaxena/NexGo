@@ -1,4 +1,4 @@
-package nexgo
+package xenon
 
 import (
 	"context"
@@ -134,7 +134,7 @@ func TestOverrideOfUnregisteredTypeFails(t *testing.T) {
 		t.Fatalf("valid override rejected: %v", err)
 	}
 	_, err := Create(root, append(quiet, Override(DB{}))...) // DB, not *DB
-	if err == nil || !strings.Contains(err.Error(), "Override[nexgo.DB]: no provider") {
+	if err == nil || !strings.Contains(err.Error(), "Override[xenon.DB]: no provider") {
 		t.Fatalf("got %v", err)
 	}
 }

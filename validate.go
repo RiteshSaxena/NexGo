@@ -1,4 +1,4 @@
-package nexgo
+package xenon
 
 import (
 	"fmt"
@@ -114,7 +114,7 @@ func (sv *structValidator) walk(t reflect.Type, base uintptr, seen map[reflect.T
 				}
 				r, err := buildRule(fr.name, f.Type, part)
 				if err != nil {
-					return fmt.Errorf("nexgo: %s.%s: %w", t, f.Name, err)
+					return fmt.Errorf("xenon: %s.%s: %w", t, f.Name, err)
 				}
 				if def != nil && !r.check(def) && broken == "" {
 					broken = part
@@ -123,11 +123,11 @@ func (sv *structValidator) walk(t reflect.Type, base uintptr, seen map[reflect.T
 			}
 		}
 		if broken != "" && !(fr.omitempty && fr.isZero(def)) {
-			return fmt.Errorf("nexgo: %s.%s: %w", t, f.Name, defaultBreaksRule(f.Tag.Get("default"), broken))
+			return fmt.Errorf("xenon: %s.%s: %w", t, f.Name, defaultBreaksRule(f.Tag.Get("default"), broken))
 		}
 		if msg, ok := f.Tag.Lookup("message"); ok {
 			if len(fr.rules) == 0 {
-				return fmt.Errorf("nexgo: %s.%s has a message tag but no validate rules for it to replace", t, f.Name)
+				return fmt.Errorf("xenon: %s.%s has a message tag but no validate rules for it to replace", t, f.Name)
 			}
 			for i := range fr.rules {
 				fr.rules[i].msg, fr.rules[i].custom = msg, true

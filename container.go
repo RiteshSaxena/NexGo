@@ -1,4 +1,4 @@
-package nexgo
+package xenon
 
 import (
 	"errors"
@@ -55,7 +55,7 @@ func newContainer() *container {
 
 func (c *container) build(root *ModuleDef) (*moduleInst, error) {
 	if root == nil {
-		return nil, errors.New("nexgo: root module is nil")
+		return nil, errors.New("xenon: root module is nil")
 	}
 	rootInst, err := c.register(root, nil)
 	if err != nil {
@@ -87,7 +87,7 @@ func (c *container) build(root *ModuleDef) (*moduleInst, error) {
 			}
 			ctrl, ok := v.Interface().(Controller)
 			if !ok {
-				return nil, fmt.Errorf("nexgo: %s in %s does not implement nexgo.Controller (missing Routes(*nexgo.Router) method)", v.Type(), m.name)
+				return nil, fmt.Errorf("xenon: %s in %s does not implement xenon.Controller (missing Routes(*xenon.Router) method)", v.Type(), m.name)
 			}
 			m.controllers = append(m.controllers, ctrl)
 			c.track(ctrl)
@@ -115,7 +115,7 @@ func (c *container) register(def *ModuleDef, path []string) (*moduleInst, error)
 	path = append(path, name)
 	for i, imp := range def.opts.Imports {
 		if imp == nil {
-			return nil, fmt.Errorf("nexgo: %s imports a nil module at index [%d] (import path: %s). "+
+			return nil, fmt.Errorf("xenon: %s imports a nil module at index [%d] (import path: %s). "+
 				"This usually means a package-level module variable is used before it is initialized",
 				name, i, strings.Join(path, " -> "))
 		}
@@ -128,10 +128,10 @@ func (c *container) register(def *ModuleDef, path []string) (*moduleInst, error)
 	for i, raw := range def.opts.Providers {
 		p, err := toProvider(raw)
 		if err != nil {
-			return nil, fmt.Errorf("nexgo: %s provider at index [%d]: %w", name, i, err)
+			return nil, fmt.Errorf("xenon: %s provider at index [%d]: %w", name, i, err)
 		}
 		if _, dup := m.providers[p.token]; dup {
-			return nil, fmt.Errorf("nexgo: %s registers %s more than once", name, p.token)
+			return nil, fmt.Errorf("xenon: %s registers %s more than once", name, p.token)
 		}
 		pi := &providerInst{token: p.token, fn: p.fn, value: p.value, module: m}
 		m.providers[p.token] = pi
@@ -162,7 +162,7 @@ func toProvider(raw any) (Provider, error) {
 	}
 	fn := reflect.ValueOf(raw)
 	if err := checkCtor(fn); err != nil {
-		return Provider{}, fmt.Errorf("%w (use nexgo.Value(x) to register a plain value)", err)
+		return Provider{}, fmt.Errorf("%w (use xenon.Value(x) to register a plain value)", err)
 	}
 	return Provider{token: fn.Type().Out(0), fn: fn}, nil
 }
@@ -203,7 +203,7 @@ func (c *container) computeExports(m *moduleInst) error {
 		if def, ok := raw.(*ModuleDef); ok {
 			im := c.modules[def]
 			if im == nil || !m.importsModule(im) {
-				return fmt.Errorf("nexgo: %s re-exports %s, which it does not import", m.name, moduleName(def))
+				return fmt.Errorf("xenon: %s re-exports %s, which it does not import", m.name, moduleName(def))
 			}
 			if err := c.computeExports(im); err != nil {
 				return err
@@ -215,7 +215,7 @@ func (c *container) computeExports(m *moduleInst) error {
 		}
 		tok, err := exportToken(raw)
 		if err != nil {
-			return fmt.Errorf("nexgo: %s export at index [%d]: %w", m.name, i, err)
+			return fmt.Errorf("xenon: %s export at index [%d]: %w", m.name, i, err)
 		}
 		if p, ok := m.providers[tok]; ok {
 			m.exports[tok] = p
@@ -233,7 +233,7 @@ func (c *container) computeExports(m *moduleInst) error {
 			}
 		}
 		if !found {
-			return fmt.Errorf("nexgo: %s cannot export %s: it is neither a provider of this module nor exported by one of its imports", m.name, tok)
+			return fmt.Errorf("xenon: %s cannot export %s: it is neither a provider of this module nor exported by one of its imports", m.name, tok)
 		}
 	}
 	m.exportState = 2
@@ -265,7 +265,7 @@ func exportToken(raw any) (reflect.Type, error) {
 	}
 	v := reflect.ValueOf(raw)
 	if err := checkCtor(v); err != nil {
-		return nil, errors.New("exports must be a constructor, nexgo.Token[T](), a Provider or a *ModuleDef")
+		return nil, errors.New("exports must be a constructor, xenon.Token[T](), a Provider or a *ModuleDef")
 	}
 	return v.Type().Out(0), nil
 }
@@ -303,12 +303,12 @@ func pickExport(m *moduleInst, t reflect.Type, from []*moduleInst, how string) (
 		} else if p != found {
 			fix := "import only one of them, or register one under a different token"
 			if foundIn.name == im.name {
-				// Usually a module function such as nexgo.ConfigModule called
+				// Usually a module function such as xenon.ConfigModule called
 				// in two places: each call is a separate module (and load).
-				fix = "they are two copies of the same module, made by calling its function (such as nexgo.ConfigModule) more than once; " +
+				fix = "they are two copies of the same module, made by calling its function (such as xenon.ConfigModule) more than once; " +
 					"call it once, store the result in a variable, and import that variable everywhere"
 			}
-			return nil, fmt.Errorf("nexgo: %s is exported by both %s and %s, which %s %s, so it is ambiguous which one to inject; %s",
+			return nil, fmt.Errorf("xenon: %s is exported by both %s and %s, which %s %s, so it is ambiguous which one to inject; %s",
 				t, foundIn.name, im.name, m.name, how, fix)
 		}
 	}
@@ -335,7 +335,7 @@ func (c *container) checkOverrides() error {
 		return nil
 	}
 	slices.Sort(missing)
-	return fmt.Errorf("nexgo: Override[%s]: no provider of that type is registered in any module", strings.Join(missing, "], Override["))
+	return fmt.Errorf("xenon: Override[%s]: no provider of that type is registered in any module", strings.Join(missing, "], Override["))
 }
 
 func (c *container) resolve(p *providerInst) error {
@@ -343,7 +343,7 @@ func (c *container) resolve(p *providerInst) error {
 	case 2:
 		return nil
 	case 1:
-		return fmt.Errorf("nexgo: circular dependency detected: %s -> %s", strings.Join(c.stack, " -> "), p.token)
+		return fmt.Errorf("xenon: circular dependency detected: %s -> %s", strings.Join(c.stack, " -> "), p.token)
 	}
 	if ov, ok := c.overrides[p.token]; ok {
 		p.value, p.state = ov, 2
@@ -374,7 +374,7 @@ func (c *container) resolve(p *providerInst) error {
 func (c *container) invoke(m *moduleInst, ctor any, kind string) (reflect.Value, error) {
 	fn := reflect.ValueOf(ctor)
 	if err := checkCtor(fn); err != nil {
-		return reflect.Value{}, fmt.Errorf("nexgo: %s in %s: %w", kind, m.name, err)
+		return reflect.Value{}, fmt.Errorf("xenon: %s in %s: %w", kind, m.name, err)
 	}
 	return c.call(m, fn, fn.Type().Out(0).String())
 }
@@ -403,7 +403,7 @@ func (c *container) call(m *moduleInst, fn reflect.Value, what string) (reflect.
 	}
 	out := fn.Call(args)
 	if len(out) == 2 && !out[1].IsNil() {
-		return reflect.Value{}, fmt.Errorf("nexgo: constructing %s failed: %w", what, out[1].Interface().(error))
+		return reflect.Value{}, fmt.Errorf("xenon: constructing %s failed: %w", what, out[1].Interface().(error))
 	}
 	return out[0], nil
 }
@@ -417,7 +417,7 @@ func (c *container) missingDep(m *moduleInst, what string, ft reflect.Type, idx 
 			sig[i] = ft.In(i).String()
 		}
 	}
-	return fmt.Errorf("NexGo can't resolve dependencies of %s (%s). Please make sure that the argument %s at index [%d] is available in the %s context.\n"+
+	return fmt.Errorf("Xenon can't resolve dependencies of %s (%s). Please make sure that the argument %s at index [%d] is available in the %s context.\n"+
 		"Potential solutions:\n"+
 		"  - If %s is a provider, is it part of %s's Providers?\n"+
 		"  - If %s comes from another module, does that module export it, and does %s import that module?",

@@ -1,4 +1,4 @@
-package nexgo
+package xenon
 
 import (
 	"encoding/json/v2"
@@ -114,7 +114,7 @@ func TestOpenAPIGeneration(t *testing.T) {
 		`{"name":"q","in":"query","schema":{"type":"string"}},`+
 		`{"name":"sort","in":"query","schema":{"type":"array","items":{"type":"string"},"maxItems":3}},`+
 		`{"name":"org","in":"path","required":true,"schema":{"type":"string"}}]`)
-	expect("list responses", list.Responses, `{"200":{"description":"OK","content":{"application/json":{"schema":{"$ref":"#/components/schemas/oaPage_github.com_riteshsaxena_nexgo.oaUser"}}}},`+
+	expect("list responses", list.Responses, `{"200":{"description":"OK","content":{"application/json":{"schema":{"$ref":"#/components/schemas/oaPage_github.com_riteshsaxena_xenon.oaUser"}}}},`+
 		`"400":{"description":"Bad Request","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ErrorBody"}}}}}`)
 	if list.Security != nil {
 		t.Errorf("list should inherit security, got %v", *list.Security)

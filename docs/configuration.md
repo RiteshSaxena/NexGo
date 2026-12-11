@@ -1,6 +1,6 @@
 # Configuration
 
-Describe your configuration as a struct and NexGo loads it from environment
+Describe your configuration as a struct and Xenon loads it from environment
 variables, converting and validating each value with the same rules as
 request input.
 
@@ -23,21 +23,21 @@ type DBConfig struct {
 
 ## As a module
 
-`nexgo.ConfigModule[T]` is a global module that loads `T` once during
+`xenon.ConfigModule[T]` is a global module that loads `T` once during
 `Create` and makes `*T` injectable everywhere. Create it once and keep it
 in a variable:
 
 ```go
-var ConfigModule = nexgo.ConfigModule[Config](nexgo.EnvFiles(".env"))
+var ConfigModule = xenon.ConfigModule[Config](xenon.EnvFiles(".env"))
 
-var AppModule = nexgo.Module(nexgo.ModuleOptions{
-	Imports: []*nexgo.ModuleDef{ConfigModule, users.Module},
+var AppModule = xenon.Module(xenon.ModuleOptions{
+	Imports: []*xenon.ModuleDef{ConfigModule, users.Module},
 })
 
 func NewUsersRepository(cfg *Config) (*UsersRepository, error) { ... }
 ```
 
-Each call to `nexgo.ConfigModule` makes a separate module that loads its
+Each call to `xenon.ConfigModule` makes a separate module that loads its
 own copy. Calling it inline in two places makes `*Config` ambiguous, and
 `Create` fails asking you to use one variable.
 
@@ -45,7 +45,7 @@ If anything is missing or invalid, `Create` fails and lists every problem
 at once:
 
 ```
-nexgo: invalid configuration:
+xenon: invalid configuration:
   PORT must be a valid int
   DATABASE_URL should not be empty
   DB_PORT must not be less than 1
@@ -57,10 +57,10 @@ logs.
 ## Directly
 
 ```go
-cfg, err := nexgo.LoadConfig[Config]()
+cfg, err := xenon.LoadConfig[Config]()
 ```
 
-`err` is a `*nexgo.ConfigError` whose `Problems` field lists each message.
+`err` is a `*xenon.ConfigError` whose `Problems` field lists each message.
 
 ## Tags
 
@@ -81,9 +81,9 @@ unset), and slices of these, written as a comma-separated list.
 
 | Option | |
 |---|---|
-| `nexgo.EnvPrefix("APP_")` | Prefixes every name: `env:"PORT"` reads `APP_PORT`. |
-| `nexgo.EnvFiles(".env", ...)` | Also reads `KEY=VALUE` files. The real environment wins over files, and earlier files win over later ones. Missing files are skipped. `#` comment lines, `export `, single or double quotes and trailing comments (`KEY=value # note`, and `KEY= # note` is empty; a `#` needs whitespace before it, and is kept inside quotes) are supported. |
-| `nexgo.ConfigLookup(fn)` | Replaces `os.LookupEnv`, to read from another store. |
+| `xenon.EnvPrefix("APP_")` | Prefixes every name: `env:"PORT"` reads `APP_PORT`. |
+| `xenon.EnvFiles(".env", ...)` | Also reads `KEY=VALUE` files. The real environment wins over files, and earlier files win over later ones. Missing files are skipped. `#` comment lines, `export `, single or double quotes and trailing comments (`KEY=value # note`, and `KEY= # note` is empty; a `#` needs whitespace before it, and is kept inside quotes) are supported. |
+| `xenon.ConfigLookup(fn)` | Replaces `os.LookupEnv`, to read from another store. |
 
 ## In tests
 
@@ -91,7 +91,7 @@ Replace the loaded configuration with a fixed value, so tests don't depend
 on the environment:
 
 ```go
-app, err := nexgo.Create(AppModule, nexgo.Override(&Config{Port: 3000, DatabaseURL: "postgres://test"}))
+app, err := xenon.Create(AppModule, xenon.Override(&Config{Port: 3000, DatabaseURL: "postgres://test"}))
 ```
 
 Or test the loading itself with `t.Setenv` or `ConfigLookup`.

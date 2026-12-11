@@ -1,6 +1,6 @@
-# NexGo documentation
+# Xenon documentation
 
-New to NexGo? Start with **[Getting started](getting-started.md)**.
+New to Xenon? Start with **[Getting started](getting-started.md)**.
 
 ## Guides
 
@@ -14,7 +14,7 @@ New to NexGo? Start with **[Getting started](getting-started.md)**.
 8. [Configuration](configuration.md): typed config from environment variables and `.env` files.
 9. [OpenAPI and API docs](openapi.md): the generated OpenAPI 3.1 document and interactive docs page.
 10. [Testing](testing.md): fluent HTTP assertions, replacing dependencies, testing modules in isolation.
-11. [Performance](performance.md): benchmarks, how NexGo stays fast, guidelines.
+11. [Performance](performance.md): benchmarks, how Xenon stays fast, guidelines.
 
 ## Example
 
@@ -29,5 +29,5 @@ dependencies.
 Every exported identifier has a doc comment:
 
 ```bash
-go doc -all github.com/riteshsaxena/nexgo
+go doc -all github.com/riteshsaxena/xenon
 ```

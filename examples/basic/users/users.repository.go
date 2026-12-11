@@ -7,7 +7,7 @@ import (
 )
 
 // UserRepository is an interface token: the module binds an implementation to
-// it with nexgo.Provide[UserRepository](...), and tests can override it.
+// it with xenon.Provide[UserRepository](...), and tests can override it.
 type UserRepository interface {
 	List(ctx context.Context, offset, limit int) ([]User, error)
 	Get(ctx context.Context, id int) (User, bool, error)

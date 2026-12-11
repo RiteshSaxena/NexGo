@@ -1,12 +1,12 @@
 # OpenAPI and API docs
 
-NexGo generates an OpenAPI 3.1 document from your routes without
+Xenon generates an OpenAPI 3.1 document from your routes without
 annotations. Typed handlers already tell it each route's path, input fields,
 validation rules, result type and status code, so the spec stays in sync
 with the code by construction.
 
 ```go
-app, err := nexgo.Create(AppModule, nexgo.WithOpenAPI(nexgo.OpenAPIOptions{
+app, err := xenon.Create(AppModule, xenon.WithOpenAPI(xenon.OpenAPIOptions{
 	Title:   "Users API",
 	Version: "1.0.0",
 }))
@@ -32,10 +32,10 @@ type CreateUserInput struct {
 	Role  string `json:"role"  validate:"omitempty,oneof=admin user"`
 }
 
-r.Post("/orgs/:org/users", nexgo.Handle(c.create)) // returns (User, error)
+r.Post("/orgs/:org/users", xenon.Handle(c.create)) // returns (User, error)
 ```
 
-NexGo documents:
+Xenon documents:
 
 | From | In the spec |
 |---|---|
@@ -61,29 +61,29 @@ are inlined, `,string` numbers are strings, and `time.Time` is a
 `date-time` string. Named structs become reusable components, and recursive
 types are supported.
 
-Raw handlers (`func(*nexgo.Ctx) error`) are documented with their path,
-path parameters and status, but no schemas, because NexGo can't see what
+Raw handlers (`func(*xenon.Ctx) error`) are documented with their path,
+path parameters and status, but no schemas, because Xenon can't see what
 they read or write.
 
 ## Route options
 
-All optional; they refine what NexGo infers.
+All optional; they refine what Xenon infers.
 
 | Option | |
 |---|---|
-| `nexgo.Summary(s)` | One-line summary. |
-| `nexgo.Description(s)` | Longer description (Markdown). |
-| `nexgo.Tags(t...)` | Tags. `r.Tags(...)` sets them for a controller or group. |
-| `nexgo.OperationID(id)` | Operation ID for client generators. Default: method and path, such as `getUsersById`. |
-| `nexgo.Returns(status, body)` | An additional response. `nexgo.Returns(404, nexgo.ErrorBody{})` uses the standard error schema; pass `nil` for no body. |
-| `nexgo.Deprecated()` | Marks the operation deprecated. |
-| `nexgo.Hidden()` | Leaves the route out of the document. |
-| `nexgo.Security(names...)` | Security schemes the route requires. With no names, the route is public. `r.Security(...)` sets them for a controller or group. |
+| `xenon.Summary(s)` | One-line summary. |
+| `xenon.Description(s)` | Longer description (Markdown). |
+| `xenon.Tags(t...)` | Tags. `r.Tags(...)` sets them for a controller or group. |
+| `xenon.OperationID(id)` | Operation ID for client generators. Default: method and path, such as `getUsersById`. |
+| `xenon.Returns(status, body)` | An additional response. `xenon.Returns(404, xenon.ErrorBody{})` uses the standard error schema; pass `nil` for no body. |
+| `xenon.Deprecated()` | Marks the operation deprecated. |
+| `xenon.Hidden()` | Leaves the route out of the document. |
+| `xenon.Security(names...)` | Security schemes the route requires. With no names, the route is public. `r.Security(...)` sets them for a controller or group. |
 
 ```go
-r.Get("/:id", nexgo.Handle(c.findOne),
-	nexgo.Summary("Get a user"),
-	nexgo.Returns(404, nexgo.ErrorBody{}),
+r.Get("/:id", xenon.Handle(c.findOne),
+	xenon.Summary("Get a user"),
+	xenon.Returns(404, xenon.ErrorBody{}),
 )
 ```
 
@@ -94,10 +94,10 @@ guard with an `OpenAPISecurity() string` method marks every route it
 protects as requiring that scheme.
 
 ```go
-nexgo.WithOpenAPI(nexgo.OpenAPIOptions{
-	SecuritySchemes: map[string]nexgo.SecurityScheme{
-		"bearer": nexgo.BearerAuth("JWT"),
-		"apiKey": nexgo.APIKeyAuth("header", "X-API-Key"),
+xenon.WithOpenAPI(xenon.OpenAPIOptions{
+	SecuritySchemes: map[string]xenon.SecurityScheme{
+		"bearer": xenon.BearerAuth("JWT"),
+		"apiKey": xenon.APIKeyAuth("header", "X-API-Key"),
 	},
 })
 
@@ -105,7 +105,7 @@ func (g *AuthGuard) OpenAPISecurity() string { return "bearer" }
 ```
 
 `OpenAPIOptions.Security` sets a requirement for every operation instead.
-A route's `nexgo.Security(...)` replaces both. Naming a scheme that isn't
+A route's `xenon.Security(...)` replaces both. Naming a scheme that isn't
 declared is an `Init` error, so typos don't produce a broken document.
 
 ## Options

@@ -1,4 +1,4 @@
-package nexgo
+package xenon
 
 import (
 	"encoding"
@@ -16,7 +16,7 @@ import (
 	"unicode"
 )
 
-// OpenAPI 3.1 generation. Everything is derived at startup from what NexGo
+// OpenAPI 3.1 generation. Everything is derived at startup from what Xenon
 // already knows about each route: its path, its typed input (param, query and
 // header fields, JSON body, validate rules) and its result type and status.
 // The spec is rendered once; serving it is a byte copy.
@@ -147,14 +147,14 @@ func Security(schemes ...string) RouteOption {
 }
 
 // Returns documents an additional response: its status and a value of its
-// body type (nil for no body), such as Returns(404, nexgo.ErrorBody{}).
+// body type (nil for no body), such as Returns(404, xenon.ErrorBody{}).
 func Returns(status int, body any) RouteOption {
 	return func(c *routeConfig) {
 		c.doc.responses = append(c.doc.responses, docResponse{status: status, typ: reflect.TypeOf(body)})
 	}
 }
 
-// ErrorBody is the shape of NexGo's default error response, for use with
+// ErrorBody is the shape of Xenon's default error response, for use with
 // Returns. Message is a string, or a list of strings for validation errors.
 type ErrorBody struct {
 	StatusCode int    `json:"statusCode"`
@@ -200,7 +200,7 @@ func (respondEndpoint[Res]) types() (reflect.Type, reflect.Type) {
 	return nil, reflect.TypeFor[Res]()
 }
 
-// --- Document model. Only what NexGo emits; field order follows the spec.
+// --- Document model. Only what Xenon emits; field order follows the spec.
 
 type oaDoc struct {
 	OpenAPI    string                `json:"openapi"`
@@ -380,7 +380,7 @@ func generateOpenAPI(routes []docRoute, opts OpenAPIOptions, validationStatus in
 	checkSchemes := func(names []string, where string) error {
 		for _, n := range names {
 			if _, ok := opts.SecuritySchemes[n]; !ok {
-				return fmt.Errorf("nexgo: OpenAPI: %s uses security scheme %q, which is not in OpenAPIOptions.SecuritySchemes", where, n)
+				return fmt.Errorf("xenon: OpenAPI: %s uses security scheme %q, which is not in OpenAPIOptions.SecuritySchemes", where, n)
 			}
 		}
 		return nil
@@ -402,7 +402,7 @@ func generateOpenAPI(routes []docRoute, opts OpenAPIOptions, validationStatus in
 		}
 		op, err := g.operation(rt)
 		if err != nil {
-			return nil, fmt.Errorf("nexgo: OpenAPI: %s %s: %w", rt.method, rt.path, err)
+			return nil, fmt.Errorf("xenon: OpenAPI: %s %s: %w", rt.method, rt.path, err)
 		}
 		if rt.security != nil {
 			if err := checkSchemes(*rt.security, rt.method+" "+rt.path); err != nil {
@@ -1022,8 +1022,8 @@ func (a *App) mountOpenAPI() error {
 			handler: func(c *Ctx) error { return c.blob(http.StatusOK, ct, body) },
 			cfg:     routeConfig{doc: routeDoc{hidden: true}},
 		}
-		if err := a.compileRoute(a.root, "nexgo.OpenAPI", rd); err != nil {
-			return fmt.Errorf("nexgo: OpenAPI route %s: %w", path, err)
+		if err := a.compileRoute(a.root, "xenon.OpenAPI", rd); err != nil {
+			return fmt.Errorf("xenon: OpenAPI route %s: %w", path, err)
 		}
 		return nil
 	}
@@ -1034,7 +1034,7 @@ func (a *App) mountOpenAPI() error {
 	}
 	if docsPath != "-" {
 		if specPath == "-" {
-			return fmt.Errorf("nexgo: OpenAPI docs page needs SpecPath")
+			return fmt.Errorf("xenon: OpenAPI docs page needs SpecPath")
 		}
 		script, scriptSRI := opts.DocsScriptURL, ""
 		if script == "" {

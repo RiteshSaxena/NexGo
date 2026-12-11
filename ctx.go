@@ -1,4 +1,4 @@
-package nexgo
+package xenon
 
 import (
 	"bufio"
@@ -170,13 +170,13 @@ func (c *Ctx) Get(key string) any {
 	return nil
 }
 
-// Local is a typed Get: user, ok := nexgo.Local[*User](c, "user").
+// Local is a typed Get: user, ok := xenon.Local[*User](c, "user").
 func Local[T any](c *Ctx, key string) (T, bool) {
 	v, ok := c.Get(key).(T)
 	return v, ok
 }
 
-// Meta returns route metadata set with nexgo.Meta.
+// Meta returns route metadata set with xenon.Meta.
 // Route-level values override controller-level ones.
 func (c *Ctx) Meta(key string) any {
 	if c.route == nil {
@@ -358,11 +358,11 @@ func (w *responseWriter) Flush() {
 func (w *responseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	hj, ok := w.ResponseWriter.(http.Hijacker)
 	if !ok {
-		return nil, nil, fmt.Errorf("nexgo: response writer cannot hijack: %w", http.ErrNotSupported)
+		return nil, nil, fmt.Errorf("xenon: response writer cannot hijack: %w", http.ErrNotSupported)
 	}
 	conn, rw, err := hj.Hijack()
 	if err == nil {
-		w.wroteHeader = true // the connection is no longer NexGo's to write to
+		w.wroteHeader = true // the connection is no longer Xenon's to write to
 		if w.status == 0 {
 			w.status = http.StatusSwitchingProtocols
 		}

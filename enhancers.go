@@ -1,4 +1,4 @@
-package nexgo
+package xenon
 
 import (
 	"bufio"
@@ -26,8 +26,8 @@ type Middleware func(next HandlerFunc) HandlerFunc
 //
 //	func NewRateLimit(store *redis.Client) *RateLimit { return &RateLimit{store} }
 //
-//	func (m *RateLimit) Wrap(next nexgo.HandlerFunc) nexgo.HandlerFunc {
-//		return func(c *nexgo.Ctx) error { ...; return next(c) }
+//	func (m *RateLimit) Wrap(next xenon.HandlerFunc) xenon.HandlerFunc {
+//		return func(c *xenon.Ctx) error { ...; return next(c) }
 //	}
 //
 //	app.Use(NewRateLimit)
@@ -54,7 +54,7 @@ type CallHandler func(c *Ctx) (any, error)
 // Interceptor wraps handler execution. It can run
 // code before/after, transform the result, map errors, or short-circuit.
 //
-//	func (Timing) Intercept(c *nexgo.Ctx, next nexgo.CallHandler) (any, error) {
+//	func (Timing) Intercept(c *xenon.Ctx, next xenon.CallHandler) (any, error) {
 //		start := time.Now()
 //		res, err := next(c)
 //		c.SetHeader("X-Response-Time", time.Since(start).String())

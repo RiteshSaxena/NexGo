@@ -1,10 +1,10 @@
 # AGENTS.md
 
-Guidance for AI coding agents working **on** NexGo, the framework itself.
-To build an application **with** NexGo, use the skill in
-[`skills/nexgo-app`](skills/nexgo-app/SKILL.md) instead.
+Guidance for AI coding agents working **on** Xenon, the framework itself.
+To build an application **with** Xenon, use the skill in
+[`skills/xenon-app`](skills/xenon-app/SKILL.md) instead.
 
-## What NexGo is
+## What Xenon is
 
 A modular web framework for Go: modules with constructor dependency
 injection, controllers, guards, interceptors, pipes, exception filters,
@@ -14,7 +14,7 @@ startup; the request path runs precompiled closures with no reflection and
 as few allocations as possible.** Performance is a requirement, not a
 nice-to-have.
 
-Module path: `github.com/riteshsaxena/nexgo` (all lowercase, on purpose).
+Module path: `github.com/riteshsaxena/xenon` (all lowercase, on purpose).
 Go 1.27, standard library only (`encoding/json/v2`, `net/http`, `log/slog`).
 No third-party dependencies; don't add any to the core module.
 
@@ -49,7 +49,7 @@ race tests with coverage, 20s of each fuzz target, and every benchmark once.
 | `errors.go` | `HTTPError` and helpers |
 | `config.go` | `LoadConfig`, `ConfigModule`, env files |
 | `openapi.go` | OpenAPI 3.1 generation, schema mapping, docs page |
-| `nexgotest/` | Fluent HTTP test helpers (separate package) |
+| `xenontest/` | Fluent HTTP test helpers (separate package) |
 | `examples/basic/` | Example app; its tests double as integration tests |
 | `docs/` | User guides. The README links them all. |
 
@@ -95,7 +95,7 @@ race tests with coverage, 20s of each fuzz target, and every benchmark once.
 
 - **Every bug fix gets a regression test** that fails without the fix. Put it in `regress_test.go`, with a `// ---` comment saying what must hold.
 - **New features** go in `features_test.go`, or a file named after the feature (`config_test.go`, `openapi_test.go`).
-- **Internal test helpers** (package `nexgo`):
+- **Internal test helpers** (package `xenon`):
   - `mustApp(t, root, opts...)`: a quiet app
   - `call(t, h, method, path, body) (code, body)`
   - `serveReq(h, req) *httptest.ResponseRecorder`
@@ -103,26 +103,26 @@ race tests with coverage, 20s of each fuzz target, and every benchmark once.
   - `quiet`: silent options
   - `NewDB`/`NewRepo`/`NewService`: sample providers
 - **Inputs that crashed a fuzzer** are saved under `testdata/fuzz/`. Commit them; plain `go test` replays them.
-- **Compare against `net/url`, `net/http` or `encoding/json`** wherever NexGo reimplements their behavior for speed. `FuzzQueryScan` does this for query parsing.
+- **Compare against `net/url`, `net/http` or `encoding/json`** wherever Xenon reimplements their behavior for speed. `FuzzQueryScan` does this for query parsing.
 
 ## Documentation
 
 - **Every user-visible change** updates the relevant guide in `docs/`, plus the `Unreleased` section of `CHANGELOG.md`. Mark anything breaking under "Breaking changes".
-- **Code in docs must compile and behave as described.** When you change an example, check it in a scratch module: a `go.mod` with `replace github.com/riteshsaxena/nexgo => <repo path>`.
+- **Code in docs must compile and behave as described.** When you change an example, check it in a scratch module: a `go.mod` with `replace github.com/riteshsaxena/xenon => <repo path>`.
 - **Every exported identifier has a doc comment.** `go doc -all` is the API reference.
-- **Describe NexGo on its own terms.** In docs, code comments, error messages and commit messages, don't position it by comparison with frameworks from other languages.
+- **Describe Xenon on its own terms.** In docs, code comments, error messages and commit messages, don't position it by comparison with frameworks from other languages.
 
 ## Git and releases
 
 - **Published tags are immutable,** and pushed history is never rewritten. Ship fixes as new versions.
 - **Pre-1.0 semver:** breaking changes bump the minor version (v0.2.0); fixes and additions alone bump the patch version.
 - **Don't commit, push or tag** unless the maintainer asks. Never `--force` a shared branch.
-- Use the `nexgo-release` skill when preparing a release.
+- Use the `xenon-release` skill when preparing a release.
 
 ## Skills in this repo
 
 | Skill | For |
 |---|---|
-| [`skills/nexgo-app`](skills/nexgo-app/SKILL.md) | Building applications with NexGo (shipped to users) |
-| [`.claude/skills/nexgo-change`](.claude/skills/nexgo-change/SKILL.md) | Making a change to the framework: checklist, tests, perf, docs |
-| [`.claude/skills/nexgo-release`](.claude/skills/nexgo-release/SKILL.md) | Cutting a release |
+| [`skills/xenon-app`](skills/xenon-app/SKILL.md) | Building applications with Xenon (shipped to users) |
+| [`.claude/skills/xenon-change`](.claude/skills/xenon-change/SKILL.md) | Making a change to the framework: checklist, tests, perf, docs |
+| [`.claude/skills/xenon-release`](.claude/skills/xenon-release/SKILL.md) | Cutting a release |

@@ -1,8 +1,8 @@
-// Package nexgotest provides fluent HTTP assertions for testing NexGo
+// Package xenontest provides fluent HTTP assertions for testing Xenon
 // applications, or any http.Handler, without a network:
 //
 //	func TestUsers(t *testing.T) {
-//		api := nexgotest.New(t, nexgotest.App(t, AppModule))
+//		api := xenontest.New(t, xenontest.App(t, AppModule))
 //
 //		api.Get("/users/1").
 //			ExpectStatus(200).
@@ -18,7 +18,7 @@
 // A request is sent on its first Expect or read call. Failed expectations
 // are reported with t.Errorf, so one test shows every mismatch, and include
 // the method, path and response body.
-package nexgotest
+package xenontest
 
 import (
 	"bytes"
@@ -33,16 +33,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/riteshsaxena/nexgo"
+	"github.com/riteshsaxena/xenon"
 )
 
 // App creates root with a silent logger, runs Init, and closes the app when
-// the test ends. Fatal on any error. Pass nexgo.Override options to replace
+// the test ends. Fatal on any error. Pass xenon.Override options to replace
 // dependencies.
-func App(t testing.TB, root *nexgo.ModuleDef, opts ...nexgo.Option) *nexgo.App {
+func App(t testing.TB, root *xenon.ModuleDef, opts ...xenon.Option) *xenon.App {
 	t.Helper()
-	opts = append([]nexgo.Option{nexgo.WithLogger(slog.New(slog.DiscardHandler)), nexgo.WithQuietRoutes()}, opts...)
-	app, err := nexgo.Create(root, opts...)
+	opts = append([]xenon.Option{xenon.WithLogger(slog.New(slog.DiscardHandler)), xenon.WithQuietRoutes()}, opts...)
+	app, err := xenon.Create(root, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,11 +60,11 @@ type Client struct {
 	headers http.Header
 }
 
-// New returns a client for h. If h is a *nexgo.App that is not initialized
+// New returns a client for h. If h is a *xenon.App that is not initialized
 // yet, New initializes it and fails the test on error.
 func New(t testing.TB, h http.Handler) *Client {
 	t.Helper()
-	if app, ok := h.(*nexgo.App); ok {
+	if app, ok := h.(*xenon.App); ok {
 		if err := app.Init(); err != nil {
 			t.Fatal(err)
 		}
@@ -125,7 +125,7 @@ func (c *Client) Request(method, path string, body any) *Request {
 		enc, err := json.Marshal(b)
 		if err != nil {
 			c.t.Helper()
-			c.t.Fatalf("nexgotest: encoding %s %s body: %v", method, path, err)
+			c.t.Fatalf("xenontest: encoding %s %s body: %v", method, path, err)
 		}
 		r.body = enc
 	}
@@ -236,13 +236,13 @@ func (r *Request) ExpectJSON(want any) *Request {
 	default:
 		b, err := json.Marshal(w)
 		if err != nil {
-			r.c.t.Fatalf("nexgotest: encoding expected JSON: %v", err)
+			r.c.t.Fatalf("xenontest: encoding expected JSON: %v", err)
 		}
 		wantJSON = b
 	}
 	var wv, gv any
 	if err := json.Unmarshal(wantJSON, &wv); err != nil {
-		r.c.t.Fatalf("nexgotest: expected value is not valid JSON: %v", err)
+		r.c.t.Fatalf("xenontest: expected value is not valid JSON: %v", err)
 	}
 	if err := json.Unmarshal(r.Do().Body.Bytes(), &gv); err != nil {
 		r.fail("body is not valid JSON: %v", err)

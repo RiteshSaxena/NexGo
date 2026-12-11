@@ -1,4 +1,4 @@
-package nexgo
+package xenon
 
 import (
 	"net/http"
@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// Benchmarks compare NexGo's full pipeline against a bare net/http ServeMux
+// Benchmarks compare Xenon's full pipeline against a bare net/http ServeMux
 // doing the same work. Run: go test -bench . -benchmem
 
 type nopWriter struct{ h http.Header }
@@ -68,7 +68,7 @@ type stringBody struct{ *strings.Reader }
 
 func (stringBody) Close() error { return nil }
 
-func BenchmarkNexgo_Static(b *testing.B) {
+func BenchmarkXenon_Static(b *testing.B) {
 	run(b, benchApp(b), httptest.NewRequest("GET", "/api/ping", nil), "")
 }
 
@@ -82,7 +82,7 @@ func BenchmarkStdMux_Static(b *testing.B) {
 	run(b, mux, httptest.NewRequest("GET", "/api/ping", nil), "")
 }
 
-func BenchmarkNexgo_ParamJSON(b *testing.B) {
+func BenchmarkXenon_ParamJSON(b *testing.B) {
 	run(b, benchApp(b), httptest.NewRequest("GET", "/api/users/42", nil), "")
 }
 
@@ -99,7 +99,7 @@ func BenchmarkStdMux_ParamJSON(b *testing.B) {
 
 const createBody = `{"name":"Grace Hopper","email":"grace@example.com"}`
 
-func BenchmarkNexgo_BodyValidateJSON(b *testing.B) {
+func BenchmarkXenon_BodyValidateJSON(b *testing.B) {
 	req := httptest.NewRequest("POST", "/api/users", strings.NewReader(createBody))
 	req.Header.Set("Content-Type", "application/json")
 	run(b, benchApp(b), req, createBody)
@@ -126,7 +126,7 @@ type benchQuery struct {
 	Token string   `header:"X-Token"`
 }
 
-func BenchmarkNexgo_QueryBind(b *testing.B) {
+func BenchmarkXenon_QueryBind(b *testing.B) {
 	ctrl := ctrlFunc(func(r *Router) {
 		r.Get("/items", Handle(func(c *Ctx, in benchQuery) (*benchUser, error) {
 			return &benchUser{ID: in.Page, Name: "ada"}, nil
@@ -155,7 +155,7 @@ func BenchmarkRouter_FindWide(b *testing.B) {
 	}
 }
 
-func BenchmarkNexgo_NotFound(b *testing.B) {
+func BenchmarkXenon_NotFound(b *testing.B) {
 	run(b, benchApp(b), httptest.NewRequest("GET", "/api/nope/nothing", nil), "")
 }
 
@@ -175,7 +175,7 @@ const orderBody = `{"customer":"Ada","address":{"city":"Pune"},"items":[` +
 	`{"sku":"f","qty":1},{"sku":"g","qty":1},{"sku":"h","qty":1},{"sku":"i","qty":1},{"sku":"j","qty":1}]}`
 
 // A body with a nested struct and a slice of ten nested structs.
-func BenchmarkNexgo_NestedBody(b *testing.B) {
+func BenchmarkXenon_NestedBody(b *testing.B) {
 	ctrl := ctrlFunc(func(r *Router) {
 		r.Post("/orders", Handle(func(c *Ctx, in benchOrder) (int, error) { return len(in.Items), nil }))
 	})
@@ -186,7 +186,7 @@ func BenchmarkNexgo_NestedBody(b *testing.B) {
 }
 
 // A header tag written in lower case.
-func BenchmarkNexgo_HeaderLowercase(b *testing.B) {
+func BenchmarkXenon_HeaderLowercase(b *testing.B) {
 	ctrl := ctrlFunc(func(r *Router) {
 		r.Get("/h", Handle(func(c *Ctx, in struct {
 			Token string `header:"x-request-token"`

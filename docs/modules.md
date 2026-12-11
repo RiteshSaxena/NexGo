@@ -2,15 +2,15 @@
 
 Modules organize an application into features. Providers are the values
 those features are made of: services, repositories, database pools, clients,
-configuration. NexGo builds every provider once at startup and injects it
+configuration. Xenon builds every provider once at startup and injects it
 wherever it is needed.
 
 ## Declaring a module
 
 ```go
-var UsersModule = nexgo.Module(nexgo.ModuleOptions{
+var UsersModule = xenon.Module(xenon.ModuleOptions{
 	Name:        "UsersModule",
-	Imports:     []*nexgo.ModuleDef{DatabaseModule},
+	Imports:     []*xenon.ModuleDef{DatabaseModule},
 	Controllers: []any{NewUsersController},
 	Providers:   []any{NewUsersService, NewUsersRepository},
 	Exports:     []any{NewUsersService},
@@ -22,13 +22,13 @@ var UsersModule = nexgo.Module(nexgo.ModuleOptions{
 | `Name` | Used in logs and error messages. Defaults to `Module#N`. |
 | `Imports` | Modules whose exported providers this module can use. |
 | `Providers` | Constructors (or `Provider` values) owned by this module. |
-| `Controllers` | Constructors of types that implement `nexgo.Controller`. |
+| `Controllers` | Constructors of types that implement `xenon.Controller`. |
 | `Exports` | Which providers importing modules can use. |
 | `Global` | Makes this module's exports available everywhere, without imports. |
 
-Every application has one root module, passed to `nexgo.Create`. A module
+Every application has one root module, passed to `xenon.Create`. A module
 imported by several others is still built only once: the same
-`*nexgo.ModuleDef` always means the same instance.
+`*xenon.ModuleDef` always means the same instance.
 
 ## Providers are constructors
 
@@ -46,30 +46,30 @@ different tokens.
 
 Rules:
 
-- Constructors run once, at `nexgo.Create`, in dependency order. Providers are singletons shared by all requests, so make them safe for concurrent use.
+- Constructors run once, at `xenon.Create`, in dependency order. Providers are singletons shared by all requests, so make them safe for concurrent use.
 - A constructor that returns a non-nil `error` aborts startup, and `Create` returns that error.
 - Constructors must not be variadic, and must return `T` or `(T, error)`.
 - A module may not register the same token twice.
 
 `*slog.Logger` is always injectable. It is the logger configured with
-`nexgo.WithLogger`, or `slog.Default()` otherwise.
+`xenon.WithLogger`, or `slog.Default()` otherwise.
 
 ## Plain values
 
-Use `nexgo.Value` when you already have the value:
+Use `xenon.Value` when you already have the value:
 
 ```go
 cfg := &Config{DatabaseURL: os.Getenv("DATABASE_URL")}
 
-nexgo.Module(nexgo.ModuleOptions{
-	Providers: []any{nexgo.Value(cfg)}, // token: *Config
+xenon.Module(xenon.ModuleOptions{
+	Providers: []any{xenon.Value(cfg)}, // token: *Config
 })
 ```
 
 ## Binding to an interface
 
 Depend on interfaces and choose the implementation in the module with
-`nexgo.Provide[T]`:
+`xenon.Provide[T]`:
 
 ```go
 type UserRepository interface {
@@ -79,10 +79,10 @@ type UserRepository interface {
 func NewPostgresUserRepository(db *sql.DB) *postgresUserRepository { ... }
 func NewUsersService(repo UserRepository) *UsersService           { ... }
 
-var UsersModule = nexgo.Module(nexgo.ModuleOptions{
+var UsersModule = xenon.Module(xenon.ModuleOptions{
 	Providers: []any{
 		NewUsersService,
-		nexgo.Provide[UserRepository](NewPostgresUserRepository),
+		xenon.Provide[UserRepository](NewPostgresUserRepository),
 	},
 })
 ```
@@ -91,7 +91,7 @@ var UsersModule = nexgo.Module(nexgo.ModuleOptions{
 or a value assignable to `T`:
 
 ```go
-nexgo.Provide[Clock](realClock{})
+xenon.Provide[Clock](realClock{})
 ```
 
 Interface tokens are also what makes providers easy to replace in tests
@@ -113,15 +113,15 @@ different token. The same provider reached through two paths (such as a
 re-export) is fine.
 
 ```go
-var DatabaseModule = nexgo.Module(nexgo.ModuleOptions{
+var DatabaseModule = xenon.Module(xenon.ModuleOptions{
 	Name:      "DatabaseModule",
 	Providers: []any{NewDB},
 	Exports:   []any{NewDB}, // other modules may now inject *sql.DB
 })
 
-var UsersModule = nexgo.Module(nexgo.ModuleOptions{
+var UsersModule = xenon.Module(xenon.ModuleOptions{
 	Name:      "UsersModule",
-	Imports:   []*nexgo.ModuleDef{DatabaseModule},
+	Imports:   []*xenon.ModuleDef{DatabaseModule},
 	Providers: []any{NewUsersRepository}, // takes *sql.DB
 })
 ```
@@ -131,9 +131,9 @@ An `Exports` entry can be:
 | Entry | Exports |
 |---|---|
 | The provider's constructor (`NewDB`) | the constructor's return type |
-| `nexgo.Token[T]()` | the provider registered for `T` (handy for values and interfaces) |
+| `xenon.Token[T]()` | the provider registered for `T` (handy for values and interfaces) |
 | A `Provider` from `Value` or `Provide` | its token |
-| An imported `*nexgo.ModuleDef` | everything that module exports (a re-export) |
+| An imported `*xenon.ModuleDef` | everything that module exports (a re-export) |
 
 A module can also export a provider it imports, which passes it along to its
 own importers.
@@ -146,11 +146,11 @@ without importing the module. The module still has to be imported once,
 usually by the root module.
 
 ```go
-var ConfigModule = nexgo.Module(nexgo.ModuleOptions{
+var ConfigModule = xenon.Module(xenon.ModuleOptions{
 	Name:      "ConfigModule",
 	Global:    true,
-	Providers: []any{nexgo.Value(LoadConfig())},
-	Exports:   []any{nexgo.Token[*Config]()},
+	Providers: []any{xenon.Value(LoadConfig())},
+	Exports:   []any{xenon.Token[*Config]()},
 })
 ```
 
@@ -159,7 +159,7 @@ Use global modules sparingly. Explicit imports document what a feature depends o
 ## Dynamic modules
 
 A module built from arguments is just a function that returns a
-`*nexgo.ModuleDef`:
+`*xenon.ModuleDef`:
 
 ```go
 package database
@@ -169,11 +169,11 @@ type Options struct {
 	MaxConns int
 }
 
-func ForRoot(opts Options) *nexgo.ModuleDef {
-	return nexgo.Module(nexgo.ModuleOptions{
+func ForRoot(opts Options) *xenon.ModuleDef {
+	return xenon.Module(xenon.ModuleOptions{
 		Name:      "DatabaseModule",
 		Global:    true,
-		Providers: []any{nexgo.Value(opts), NewPool},
+		Providers: []any{xenon.Value(opts), NewPool},
 		Exports:   []any{NewPool},
 	})
 }
@@ -182,8 +182,8 @@ func NewPool(opts Options) (*pgxpool.Pool, error) { ... }
 ```
 
 ```go
-var AppModule = nexgo.Module(nexgo.ModuleOptions{
-	Imports: []*nexgo.ModuleDef{
+var AppModule = xenon.Module(xenon.ModuleOptions{
+	Imports: []*xenon.ModuleDef{
 		database.ForRoot(database.Options{URL: os.Getenv("DATABASE_URL"), MaxConns: 20}),
 		users.Module,
 	},
@@ -195,11 +195,11 @@ root module, and import the result wherever it is needed (or make it global).
 
 ## Controllers
 
-A controller is a constructor whose result implements `nexgo.Controller`:
+A controller is a constructor whose result implements `xenon.Controller`:
 
 ```go
 type Controller interface {
-	Routes(r *nexgo.Router)
+	Routes(r *xenon.Router)
 }
 ```
 
@@ -209,7 +209,7 @@ providers. `Routes` is called once, when the application initializes. See
 
 ## Lifecycle hooks
 
-Any provider or controller can implement these interfaces. NexGo calls each
+Any provider or controller can implement these interfaces. Xenon calls each
 hook once per instance:
 
 | Interface | When |
@@ -245,25 +245,25 @@ Outside the dependency graph, for example in `main` or in a test, fetch a
 provider by type:
 
 ```go
-svc, err := nexgo.Get[*users.UsersService](app)
-repo := nexgo.MustGet[users.UserRepository](app) // panics if missing
+svc, err := xenon.Get[*users.UsersService](app)
+repo := xenon.MustGet[users.UserRepository](app) // panics if missing
 ```
 
 ## Startup errors
 
-Dependency problems are reported by `nexgo.Create`, before any request is served.
+Dependency problems are reported by `xenon.Create`, before any request is served.
 
 **Missing dependency.** `?` marks the argument that can't be found:
 
 ```text
-NexGo can't resolve dependencies of *users.UsersService (?, *slog.Logger). Please make sure that the argument users.UserRepository at index [0] is available in the UsersModule context.
+Xenon can't resolve dependencies of *users.UsersService (?, *slog.Logger). Please make sure that the argument users.UserRepository at index [0] is available in the UsersModule context.
 Potential solutions:
   - If users.UserRepository is a provider, is it part of UsersModule's Providers?
   - If users.UserRepository comes from another module, does that module export it, and does UsersModule import that module?
 ```
 
 **Circular dependency.** The chain is printed:
-`nexgo: circular dependency detected: *a.A -> *b.B -> *a.A`. Break the cycle
+`xenon: circular dependency detected: *a.A -> *b.B -> *a.A`. Break the cycle
 by extracting the shared part into a third provider, or by passing a narrower
 interface.
 

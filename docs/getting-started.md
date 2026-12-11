@@ -5,25 +5,25 @@ validated input, and a test.
 
 ## Requirements
 
-- Go 1.27 or newer (NexGo uses the standard library's `encoding/json/v2`).
+- Go 1.27 or newer (Xenon uses the standard library's `encoding/json/v2`).
 
 ## Create a project
 
 ```bash
 mkdir tasks && cd tasks
 go mod init example.com/tasks
-go get github.com/riteshsaxena/nexgo
+go get github.com/riteshsaxena/xenon
 ```
 
 ## The building blocks
 
-A NexGo app is a tree of **modules**. Each module lists:
+A Xenon app is a tree of **modules**. Each module lists:
 
-- **providers**: constructors for services, repositories, clients and so on. NexGo calls each constructor once and passes the results to whatever needs them.
+- **providers**: constructors for services, repositories, clients and so on. Xenon calls each constructor once and passes the results to whatever needs them.
 - **controllers**: constructors for types that declare HTTP routes.
 - **imports** and **exports**: what the module uses from other modules, and what it shares with them.
 
-You never call constructors yourself. You list them, and NexGo works out the
+You never call constructors yourself. You list them, and Xenon works out the
 order from their parameter types.
 
 ## Project layout
@@ -75,7 +75,7 @@ package tasks
 import (
 	"sync"
 
-	"github.com/riteshsaxena/nexgo"
+	"github.com/riteshsaxena/xenon"
 )
 
 type TasksService struct {
@@ -107,7 +107,7 @@ func (s *TasksService) Get(id int) (Task, error) {
 			return t, nil
 		}
 	}
-	return Task{}, nexgo.NotFound("task not found")
+	return Task{}, xenon.NotFound("task not found")
 }
 ```
 
@@ -116,14 +116,14 @@ concurrent use. Here that is the mutex.
 
 ## 3. Write a controller
 
-A controller is any type with a `Routes(*nexgo.Router)` method. Its
+A controller is any type with a `Routes(*xenon.Router)` method. Its
 constructor parameters are injected.
 
 ```go
 // tasks/tasks.controller.go
 package tasks
 
-import "github.com/riteshsaxena/nexgo"
+import "github.com/riteshsaxena/xenon"
 
 type TasksController struct {
 	tasks *TasksService
@@ -133,28 +133,28 @@ func NewTasksController(tasks *TasksService) *TasksController {
 	return &TasksController{tasks: tasks}
 }
 
-func (c *TasksController) Routes(r *nexgo.Router) {
+func (c *TasksController) Routes(r *xenon.Router) {
 	r.Prefix("/tasks")
-	r.Get("/", nexgo.Respond(c.list))
-	r.Get("/:id", nexgo.Handle(c.get))
-	r.Post("/", nexgo.Handle(c.create)) // POST responds 201 by default
+	r.Get("/", xenon.Respond(c.list))
+	r.Get("/:id", xenon.Handle(c.get))
+	r.Post("/", xenon.Handle(c.create)) // POST responds 201 by default
 }
 
-func (c *TasksController) list(ctx *nexgo.Ctx) ([]Task, error) {
+func (c *TasksController) list(ctx *xenon.Ctx) ([]Task, error) {
 	return c.tasks.List(), nil
 }
 
-func (c *TasksController) get(ctx *nexgo.Ctx, p TaskIDParam) (Task, error) {
+func (c *TasksController) get(ctx *xenon.Ctx, p TaskIDParam) (Task, error) {
 	return c.tasks.Get(p.ID)
 }
 
-func (c *TasksController) create(ctx *nexgo.Ctx, dto CreateTaskDto) (Task, error) {
+func (c *TasksController) create(ctx *xenon.Ctx, dto CreateTaskDto) (Task, error) {
 	return c.tasks.Create(dto.Title), nil
 }
 ```
 
-- `nexgo.Respond(fn)` is for handlers with no input: `func(*nexgo.Ctx) (T, error)`.
-- `nexgo.Handle(fn)` is for handlers with an input struct: `func(*nexgo.Ctx, In) (T, error)`.
+- `xenon.Respond(fn)` is for handlers with no input: `func(*xenon.Ctx) (T, error)`.
+- `xenon.Handle(fn)` is for handlers with an input struct: `func(*xenon.Ctx, In) (T, error)`.
 - The returned value is sent as JSON. A returned error is turned into an error response (see [Error handling](errors.md)).
 
 ## 4. Declare the module
@@ -163,9 +163,9 @@ func (c *TasksController) create(ctx *nexgo.Ctx, dto CreateTaskDto) (Task, error
 // tasks/tasks.module.go
 package tasks
 
-import "github.com/riteshsaxena/nexgo"
+import "github.com/riteshsaxena/xenon"
 
-var Module = nexgo.Module(nexgo.ModuleOptions{
+var Module = xenon.Module(xenon.ModuleOptions{
 	Name:        "TasksModule",
 	Controllers: []any{NewTasksController},
 	Providers:   []any{NewTasksService},
@@ -181,22 +181,22 @@ package main
 import (
 	"log"
 
-	"github.com/riteshsaxena/nexgo"
+	"github.com/riteshsaxena/xenon"
 	"example.com/tasks/tasks"
 )
 
-var AppModule = nexgo.Module(nexgo.ModuleOptions{
+var AppModule = xenon.Module(xenon.ModuleOptions{
 	Name:    "AppModule",
-	Imports: []*nexgo.ModuleDef{tasks.Module},
+	Imports: []*xenon.ModuleDef{tasks.Module},
 })
 
 func main() {
-	app, err := nexgo.Create(AppModule)
+	app, err := xenon.Create(AppModule)
 	if err != nil {
 		log.Fatal(err)
 	}
 	app.SetGlobalPrefix("/api")
-	app.Use(nexgo.RequestLogger())
+	app.Use(xenon.RequestLogger())
 
 	log.Fatal(app.Listen(":3000"))
 }
@@ -207,7 +207,7 @@ $ go run .
 INFO Mapped route method=GET path=/api/tasks controller=*tasks.TasksController
 INFO Mapped route method=GET path=/api/tasks/:id controller=*tasks.TasksController
 INFO Mapped route method=POST path=/api/tasks controller=*tasks.TasksController
-INFO NexGo application successfully started addr=[::]:3000
+INFO Xenon application successfully started addr=[::]:3000
 ```
 
 ## 6. Try it
@@ -226,12 +226,12 @@ $ curl localhost:3000/api/tasks/abc
 {"statusCode":400,"message":"id must be a valid int","error":"Bad Request"}
 ```
 
-Press Ctrl-C to stop. NexGo finishes in-flight requests and runs shutdown
+Press Ctrl-C to stop. Xenon finishes in-flight requests and runs shutdown
 hooks before exiting.
 
 ## 7. Test it
 
-`*nexgo.App` is an `http.Handler`, so tests need no running server:
+`*xenon.App` is an `http.Handler`, so tests need no running server:
 
 ```go
 // main_test.go
@@ -242,11 +242,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/riteshsaxena/nexgo"
+	"github.com/riteshsaxena/xenon"
 )
 
 func TestCreateTask(t *testing.T) {
-	app, err := nexgo.Create(AppModule, nexgo.WithQuietRoutes())
+	app, err := xenon.Create(AppModule, xenon.WithQuietRoutes())
 	if err != nil {
 		t.Fatal(err)
 	}

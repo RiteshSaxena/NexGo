@@ -1,4 +1,4 @@
-package nexgo
+package xenon
 
 import (
 	"encoding/json/jsontext"
@@ -13,8 +13,8 @@ import (
 // null clears it:
 //
 //	type UpdateTaskDto struct {
-//		Title   nexgo.Optional[string] `json:"title"   validate:"min=1"`
-//		DueDate nexgo.Optional[string] `json:"dueDate" validate:"datetime=2006-01-02"`
+//		Title   xenon.Optional[string] `json:"title"   validate:"min=1"`
+//		DueDate xenon.Optional[string] `json:"dueDate" validate:"datetime=2006-01-02"`
 //	}
 //
 //	switch {

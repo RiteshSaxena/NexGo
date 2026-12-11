@@ -1,9 +1,9 @@
 ---
-name: nexgo-release
-description: Prepare and cut a NexGo release - pick the version, finalize CHANGELOG.md, verify, tag and push. Use when the maintainer asks to release, tag, publish or bump the version of NexGo.
+name: xenon-release
+description: Prepare and cut a Xenon release - pick the version, finalize CHANGELOG.md, verify, tag and push. Use when the maintainer asks to release, tag, publish or bump the version of Xenon.
 ---
 
-# Releasing NexGo
+# Releasing Xenon
 
 Releases are git tags on `main` (`vX.Y.Z`). The Go module proxy serves them
 to users. **A pushed tag is permanent.** Never move, delete or re-push a
@@ -45,7 +45,7 @@ go mod tidy && git diff --exit-code go.mod   # no stray dependencies
 ```
 
 - **Benchmarks:** compare against the README table. Investigate a regression before releasing.
-- **Docs and skill:** check that docs and `skills/nexgo-app` cover everything in the changelog.
+- **Docs and skill:** check that docs and `skills/xenon-app` cover everything in the changelog.
 
 ## 4. Commit, tag, push (only with the maintainer's go-ahead)
 
@@ -64,7 +64,7 @@ git push origin vX.Y.Z
 ## 5. Confirm
 
 ```bash
-GOPROXY=https://proxy.golang.org GOFLAGS=-mod=mod go list -m github.com/riteshsaxena/nexgo@vX.Y.Z
+GOPROXY=https://proxy.golang.org GOFLAGS=-mod=mod go list -m github.com/riteshsaxena/xenon@vX.Y.Z
 ```
 
 The proxy can take a few minutes to pick up a new tag. Once it resolves,

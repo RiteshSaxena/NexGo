@@ -1,21 +1,21 @@
 # The application
 
-`nexgo.Create` turns a root module into a running application. To use
-NexGo without modules and dependency injection, see
+`xenon.Create` turns a root module into a running application. To use
+Xenon without modules and dependency injection, see
 [Without modules](#without-modules).
 
 ```go
 func main() {
-	app, err := nexgo.Create(AppModule,
-		nexgo.WithLogger(slog.New(slog.NewJSONHandler(os.Stdout, nil))),
-		nexgo.WithShutdownTimeout(30*time.Second),
+	app, err := xenon.Create(AppModule,
+		xenon.WithLogger(slog.New(slog.NewJSONHandler(os.Stdout, nil))),
+		xenon.WithShutdownTimeout(30*time.Second),
 	)
 	if err != nil {
 		log.Fatal(err)
 	}
 
 	app.SetGlobalPrefix("/api/v1")
-	app.Use(nexgo.RequestID(), nexgo.RequestLogger())
+	app.Use(xenon.RequestID(), xenon.RequestLogger())
 	app.UseGlobalFilters(DomainErrors)
 
 	if err := app.Listen(":3000"); err != nil {
@@ -26,7 +26,7 @@ func main() {
 
 ## Without modules
 
-Modules and dependency injection are optional. `nexgo.New` returns an app
+Modules and dependency injection are optional. `xenon.New` returns an app
 with none, where you add routes directly and register controllers you have
 built yourself:
 
@@ -35,14 +35,14 @@ func main() {
 	db := OpenDB()
 	auth := NewAuthGuard(NewTokenService())
 
-	app := nexgo.New(nexgo.WithValidationStatus(http.StatusUnprocessableEntity))
-	app.Use(nexgo.RequestLogger())
-	app.Get("/health", func(c *nexgo.Ctx) error { return c.Text(200, "ok") })
-	app.Group("/admin", func(g *nexgo.Router) {
+	app := xenon.New(xenon.WithValidationStatus(http.StatusUnprocessableEntity))
+	app.Use(xenon.RequestLogger())
+	app.Get("/health", func(c *xenon.Ctx) error { return c.Text(200, "ok") })
+	app.Group("/admin", func(g *xenon.Router) {
 		g.UseGuards(auth)
-		g.Get("/stats", nexgo.Respond(stats))
+		g.Get("/stats", xenon.Respond(stats))
 	})
-	app.Register(NewOrdersController(db)) // any type with Routes(*nexgo.Router)
+	app.Register(NewOrdersController(db)) // any type with Routes(*xenon.Router)
 
 	log.Fatal(app.Listen(":3000"))
 }
@@ -51,7 +51,7 @@ func main() {
 - **Routes on the app:** `Get`, `Post`, `Put`, `Patch`, `Delete`, `Head`, `Options`, `All`, `Handle` and `Group` work like the `Router` methods inside a controller, and with `Create` as well. Like the other setup methods, they panic after `Init`.
 - **`Register`** mounts controller values. Their lifecycle hooks (`OnModuleInit`, `OnApplicationShutdown` and the rest) run as for injected controllers. `ModuleOptions.Controllers` also accepts controller values next to constructors.
 - **Enhancers** are passed as values. A constructor with parameters fails at `Init`, since there are no providers to inject.
-- **Everything else is the same:** typed handlers, validation, guards, interceptors, pipes, filters, OpenAPI, `nexgotest`.
+- **Everything else is the same:** typed handlers, validation, guards, interceptors, pipes, filters, OpenAPI, `xenontest`.
 - **Errors:** `New` panics if its options are inconsistent, where `Create` would return the error.
 
 You can start with `New` and move to modules as the app grows: the
@@ -74,17 +74,17 @@ panics, so a misplaced call fails loudly instead of being ignored.
 
 | Option | Default | |
 |---|---|---|
-| `nexgo.WithLogger(*slog.Logger)` | `slog.Default()` | Framework logs. Also the injectable `*slog.Logger`. |
-| `nexgo.WithJSONCodec(codec)` | `encoding/json/v2` | JSON encoder and decoder for bodies and responses. |
-| `nexgo.WithMaxBodySize(n)` | 4 MiB | Maximum request body size for every route, whether the body is bound or read directly from `c.Request.Body`. `0` or less disables the limit. Override per route with `nexgo.BodyLimit(n)`. |
-| `nexgo.WithoutValidation()` | validation on | Disables `validate` tags. |
-| `nexgo.WithValidationStatus(code)` | 400 | Status of validation failures, such as `422` (see [Validation errors](validation.md#the-status-code)). |
-| `nexgo.WithStrictBody()` | off | Rejects JSON body keys that match no field, as a validation error. Needs the built-in codec. |
-| `nexgo.WithShutdownTimeout(d)` | 10s | How long graceful shutdown may take. |
-| `nexgo.WithServer(func(*http.Server))` | | Adjust the server `Listen` creates (timeouts, limits). |
-| `nexgo.WithQuietRoutes()` | routes logged | Skips the "Mapped route" log lines. |
-| `nexgo.WithOpenAPI(nexgo.OpenAPIOptions{...})` | off | Serves a generated OpenAPI 3.1 document and docs page (see [OpenAPI](openapi.md)). |
-| `nexgo.Override[T](value)` | | Replaces a provider (see [Testing](testing.md)). `Create` fails if no module registers `T`. |
+| `xenon.WithLogger(*slog.Logger)` | `slog.Default()` | Framework logs. Also the injectable `*slog.Logger`. |
+| `xenon.WithJSONCodec(codec)` | `encoding/json/v2` | JSON encoder and decoder for bodies and responses. |
+| `xenon.WithMaxBodySize(n)` | 4 MiB | Maximum request body size for every route, whether the body is bound or read directly from `c.Request.Body`. `0` or less disables the limit. Override per route with `xenon.BodyLimit(n)`. |
+| `xenon.WithoutValidation()` | validation on | Disables `validate` tags. |
+| `xenon.WithValidationStatus(code)` | 400 | Status of validation failures, such as `422` (see [Validation errors](validation.md#the-status-code)). |
+| `xenon.WithStrictBody()` | off | Rejects JSON body keys that match no field, as a validation error. Needs the built-in codec. |
+| `xenon.WithShutdownTimeout(d)` | 10s | How long graceful shutdown may take. |
+| `xenon.WithServer(func(*http.Server))` | | Adjust the server `Listen` creates (timeouts, limits). |
+| `xenon.WithQuietRoutes()` | routes logged | Skips the "Mapped route" log lines. |
+| `xenon.WithOpenAPI(xenon.OpenAPIOptions{...})` | off | Serves a generated OpenAPI 3.1 document and docs page (see [OpenAPI](openapi.md)). |
+| `xenon.Override[T](value)` | | Replaces a provider (see [Testing](testing.md)). `Create` fails if no module registers `T`. |
 
 ### Custom JSON codec
 
@@ -101,7 +101,7 @@ type sonicCodec struct{}
 func (sonicCodec) Encode(w io.Writer, v any) error { return sonic.ConfigDefault.NewEncoder(w).Encode(v) }
 func (sonicCodec) Decode(r io.Reader, v any) error { return sonic.ConfigDefault.NewDecoder(r).Decode(v) }
 
-app, _ := nexgo.Create(AppModule, nexgo.WithJSONCodec(sonicCodec{}))
+app, _ := xenon.Create(AppModule, xenon.WithJSONCodec(sonicCodec{}))
 ```
 
 ## Global setup
@@ -138,14 +138,14 @@ ignores its context, or requests are still running, when the timeout ends,
 `Listen` closes the server anyway and returns an error wrapping
 `context.DeadlineExceeded` that names the step it was waiting for, instead
 of hanging.
-After the first signal NexGo stops listening for more, so a second Ctrl-C
+After the first signal Xenon stops listening for more, so a second Ctrl-C
 ends the process at once.
 
 The server has `ReadHeaderTimeout` of 10s and `IdleTimeout` of 120s. Change
 these, or set any other `http.Server` field, with `WithServer`:
 
 ```go
-nexgo.WithServer(func(s *http.Server) {
+xenon.WithServer(func(s *http.Server) {
 	s.ReadTimeout = 15 * time.Second
 	s.WriteTimeout = 30 * time.Second
 	s.MaxHeaderBytes = 1 << 20
@@ -154,7 +154,7 @@ nexgo.WithServer(func(s *http.Server) {
 
 ### Bring your own server
 
-`*nexgo.App` is an `http.Handler`, so it works with any server, router or
+`*xenon.App` is an `http.Handler`, so it works with any server, router or
 serverless adapter. This is also how to serve TLS with HTTP/2:
 
 ```go
@@ -181,7 +181,7 @@ app.Close(ctx) // runs the shutdown hooks
 A closed app stays closed: `Serve` and `Listen` after `Close` return
 `http.ErrServerClosed` without serving.
 
-Mount NexGo next to other handlers:
+Mount Xenon next to other handlers:
 
 ```go
 mux := http.NewServeMux()
@@ -192,7 +192,7 @@ mux.Handle("/", app)
 ## Lifecycle and shutdown
 
 On shutdown, whether from `Listen` receiving a signal or from
-`app.Close(ctx)`, NexGo runs, in order:
+`app.Close(ctx)`, Xenon runs, in order:
 
 1. `OnModuleDestroy` on every provider and controller, in reverse creation order.
 2. `BeforeApplicationShutdown`, in reverse creation order.
@@ -213,19 +213,19 @@ A later call's `ctx` only bounds how long that call waits, so a short
 timeout there can't cut short a graceful shutdown already under way.
 
 A hook that panics doesn't stop the shutdown: the panic becomes an error
-(`nexgo: *db.Pool.OnModuleDestroy panicked: ...`) joined into the result,
+(`xenon: *db.Pool.OnModuleDestroy panicked: ...`) joined into the result,
 and the remaining steps still run.
 The hooks are described in
 [Modules and providers](modules.md#lifecycle-hooks).
 
 ## Logging
 
-NexGo logs through `log/slog`:
+Xenon logs through `log/slog`:
 
 - one "Mapped route" line per route at startup (turn off with `WithQuietRoutes`),
 - a startup line with the listening address,
 - unhandled errors, 5xx errors and recovered panics,
-- one line per request if you add `nexgo.RequestLogger()`.
+- one line per request if you add `xenon.RequestLogger()`.
 
 Inject `*slog.Logger` into your own providers to use the same logger.
 
@@ -236,5 +236,5 @@ for _, r := range app.Routes() { // after Init
 	fmt.Println(r.Method, r.Path, r.Controller)
 }
 
-users := nexgo.MustGet[*users.UsersService](app)
+users := xenon.MustGet[*users.UsersService](app)
 ```

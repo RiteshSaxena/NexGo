@@ -1,4 +1,4 @@
-package nexgo
+package xenon
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// Using NexGo without modules or dependency injection.
+// Using Xenon without modules or dependency injection.
 
 type plainUsers struct {
 	names   []string

@@ -1,12 +1,12 @@
-package nexgotest_test
+package xenontest_test
 
 import (
 	"fmt"
 	"strings"
 	"testing"
 
-	"github.com/riteshsaxena/nexgo"
-	"github.com/riteshsaxena/nexgo/nexgotest"
+	"github.com/riteshsaxena/xenon"
+	"github.com/riteshsaxena/xenon/xenontest"
 )
 
 type user struct {
@@ -20,25 +20,25 @@ type createUser struct {
 
 type usersController struct{}
 
-func (usersController) Routes(r *nexgo.Router) {
+func (usersController) Routes(r *xenon.Router) {
 	r.Prefix("/users")
-	r.Get("/:id", nexgo.Handle(func(c *nexgo.Ctx, in struct {
+	r.Get("/:id", xenon.Handle(func(c *xenon.Ctx, in struct {
 		ID      int    `param:"id"`
 		Verbose bool   `query:"verbose"`
 		Auth    string `header:"Authorization"`
 	}) (map[string]any, error) {
 		return map[string]any{"id": in.ID, "name": "Ada", "verbose": in.Verbose, "auth": in.Auth}, nil
 	}))
-	r.Post("/", nexgo.Handle(func(c *nexgo.Ctx, in createUser) (user, error) {
+	r.Post("/", xenon.Handle(func(c *xenon.Ctx, in createUser) (user, error) {
 		c.SetHeader("Location", "/users/2")
 		return user{ID: 2, Name: in.Name}, nil
 	}))
 }
 
-var appModule = nexgo.Module(nexgo.ModuleOptions{Controllers: []any{func() usersController { return usersController{} }}})
+var appModule = xenon.Module(xenon.ModuleOptions{Controllers: []any{func() usersController { return usersController{} }}})
 
 func TestFluentAssertions(t *testing.T) {
-	api := nexgotest.New(t, nexgotest.App(t, appModule))
+	api := xenontest.New(t, xenontest.App(t, appModule))
 
 	api.Get("/users/1").
 		Query("verbose", "true").
@@ -76,7 +76,7 @@ func (r *recorder) Errorf(format string, args ...any) {
 
 func TestFailuresAreReported(t *testing.T) {
 	rec := &recorder{TB: t}
-	api := nexgotest.New(rec, nexgotest.App(t, appModule))
+	api := xenontest.New(rec, xenontest.App(t, appModule))
 	api.Get("/users/1").
 		ExpectStatus(201).
 		ExpectHeader("X-Missing", "1").

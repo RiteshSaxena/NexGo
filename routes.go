@@ -1,4 +1,4 @@
-package nexgo
+package xenon
 
 import (
 	"net/http"
@@ -8,12 +8,12 @@ import (
 // Router is what a controller's Routes method receives. Routes are
 // declared in code, once, at startup:
 //
-//	func (c *UsersController) Routes(r *nexgo.Router) {
+//	func (c *UsersController) Routes(r *xenon.Router) {
 //		r.Prefix("/users")
 //		r.UseGuards(NewAuthGuard)
-//		r.Get("/", nexgo.Respond(c.findAll))
-//		r.Get("/:id", nexgo.Handle(c.findOne))
-//		r.Post("/", nexgo.Handle(c.create), Roles("admin"))
+//		r.Get("/", xenon.Respond(c.findAll))
+//		r.Get("/:id", xenon.Handle(c.findOne))
+//		r.Post("/", xenon.Handle(c.create), Roles("admin"))
 //	}
 //
 // Controller-level settings (Prefix, Use, UseGuards, ...) apply to every route
@@ -91,7 +91,7 @@ func Middlewares(mw ...any) RouteOption {
 // Meta attaches metadata readable by guards/interceptors via c.Meta(key).
 // Wrap it to build your own route options:
 //
-//	func Roles(roles ...string) nexgo.RouteOption { return nexgo.Meta("roles", roles) }
+//	func Roles(roles ...string) xenon.RouteOption { return xenon.Meta("roles", roles) }
 func Meta(key string, value any) RouteOption {
 	return func(c *routeConfig) {
 		if c.meta == nil {
@@ -199,8 +199,8 @@ func (r *Router) Options(path string, h any, opts ...RouteOption) {
 func (r *Router) All(path string, h any, opts ...RouteOption) { r.Handle("ALL", path, h, opts...) }
 
 // Handle registers a route. h may be:
-//   - nexgo.Handle(fn) / nexgo.Respond(fn) — typed handlers (recommended)
-//   - func(*nexgo.Ctx) error
+//   - xenon.Handle(fn) / xenon.Respond(fn) — typed handlers (recommended)
+//   - func(*xenon.Ctx) error
 //   - an http.Handler or func(http.ResponseWriter, *http.Request)
 func (r *Router) Handle(method, path string, h any, opts ...RouteOption) {
 	rd := &routeDef{method: method, path: path, handler: h, group: r}

@@ -1,4 +1,4 @@
-package nexgo
+package xenon
 
 import (
 	"context"
@@ -59,7 +59,7 @@ func TestDIResolvesAcrossModules(t *testing.T) {
 func TestDIMissingDependencyMessage(t *testing.T) {
 	dbMod := Module(ModuleOptions{Name: "DBModule", Providers: []any{NewDB}}) // not exported
 	_, err := Create(Module(ModuleOptions{Name: "AppModule", Imports: []*ModuleDef{dbMod}, Providers: []any{NewRepo}}), quiet...)
-	if err == nil || !strings.Contains(err.Error(), "can't resolve dependencies of *nexgo.Repo (?)") ||
+	if err == nil || !strings.Contains(err.Error(), "can't resolve dependencies of *xenon.Repo (?)") ||
 		!strings.Contains(err.Error(), "AppModule") {
 		t.Fatalf("unexpected error: %v", err)
 	}

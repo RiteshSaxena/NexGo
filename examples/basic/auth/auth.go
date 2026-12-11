@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/riteshsaxena/nexgo"
-	"github.com/riteshsaxena/nexgo/examples/basic/config"
+	"github.com/riteshsaxena/xenon"
+	"github.com/riteshsaxena/xenon/examples/basic/config"
 )
 
 type Principal struct {
@@ -24,10 +24,10 @@ func NewAuthGuard(cfg *config.Config) *AuthGuard { return &AuthGuard{cfg: cfg} }
 // "bearer" scheme.
 func (g *AuthGuard) OpenAPISecurity() string { return "bearer" }
 
-func (g *AuthGuard) CanActivate(c *nexgo.Ctx) (bool, error) {
+func (g *AuthGuard) CanActivate(c *xenon.Ctx) (bool, error) {
 	token, ok := strings.CutPrefix(c.Header("Authorization"), "Bearer ")
 	if !ok {
-		return false, nexgo.Unauthorized("missing bearer token")
+		return false, xenon.Unauthorized("missing bearer token")
 	}
 	switch token {
 	case g.cfg.AdminToken:
@@ -35,20 +35,20 @@ func (g *AuthGuard) CanActivate(c *nexgo.Ctx) (bool, error) {
 	case g.cfg.UserToken:
 		c.Set("user", &Principal{Role: "user"})
 	default:
-		return false, nexgo.Unauthorized("invalid token")
+		return false, xenon.Unauthorized("invalid token")
 	}
 	return true, nil
 }
 
 // Roles is a custom route option: r.Post("/", h, auth.Roles("admin")).
-func Roles(roles ...string) nexgo.RouteOption { return nexgo.Meta("roles", roles) }
+func Roles(roles ...string) xenon.RouteOption { return xenon.Meta("roles", roles) }
 
 // RolesGuard reads the metadata set by Roles.
-var RolesGuard = nexgo.GuardFunc(func(c *nexgo.Ctx) (bool, error) {
+var RolesGuard = xenon.GuardFunc(func(c *xenon.Ctx) (bool, error) {
 	required, _ := c.Meta("roles").([]string)
 	if len(required) == 0 {
 		return true, nil
 	}
-	p, ok := nexgo.Local[*Principal](c, "user")
+	p, ok := xenon.Local[*Principal](c, "user")
 	return ok && slices.Contains(required, p.Role), nil
 })

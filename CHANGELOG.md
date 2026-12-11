@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Breaking changes
+
+- The framework is renamed from NexGo to Xenon. The module path is now
+  `github.com/riteshsaxena/xenon` (was `github.com/riteshsaxena/nexgo`),
+  the package `xenon`, and the test helpers `xenontest` (was `nexgotest`).
+  Error messages start with `xenon:`. The API is otherwise unchanged:
+  replace the imports and the `nexgo.`/`nexgotest.` qualifiers, then run
+  `go mod tidy`. The old module path gets no further releases.
+
 ### Added
 
 - `ValidationError` and `FieldError`: validation failures carry the field
@@ -56,7 +65,7 @@
   (`DB *DBConfig`, `Servers []Section`) or in an unexported field; and two
   imports (or two global modules) exporting different providers for the
   same type, which used to resolve silently by import order. Calling
-  `nexgo.ConfigModule` inline in two modules hits the last one: create it
+  `xenon.ConfigModule` inline in two modules hits the last one: create it
   once and store it in a variable.
 - `Close(ctx)` returns when `ctx` is done even if a lifecycle hook is still
   running, with an error wrapping `ctx.Err()`. The first call's `ctx`
@@ -79,15 +88,15 @@
   struct from environment variables and `.env` files using `env`,
   `default`, `validate` and `envPrefix` tags, reporting every problem at
   once. Options: `EnvPrefix`, `EnvFiles`, `ConfigLookup`.
-- **`nexgotest` package** with fluent HTTP assertions:
+- **`xenontest` package** with fluent HTTP assertions:
   `api.Get("/users/1").ExpectStatus(200).ExpectJSON(...)`.
 - **Middleware with injected dependencies.** `Use`, `Router.Use` and
   `Middlewares` accept constructors returning a `Middleware` or a
   `MiddlewareHandler` (a type with a `Wrap` method), like guards do.
 - `time.Duration` fields in param, query and header binding.
 - MIT license.
-- `AGENTS.md` for contributors, and an Agent Skill for building NexGo apps
-  (`skills/nexgo-app`).
+- `AGENTS.md` for contributors, and an Agent Skill for building Xenon apps
+  (`skills/xenon-app`).
 - `BodyLimit(n)` route option to override `WithMaxBodySize` per route.
 - Optional inputs: pointer fields (`*int`, `*time.Time`) tagged `param`,
   `query` or `header` stay `nil` when the value is missing.
@@ -180,7 +189,7 @@
   shutdown that had finished cleanly, and a timeout caused by in-flight
   requests was blamed on lifecycle hooks. Timeout errors now name the step
   still running.
-- The error for `nexgo.ConfigModule` called inline in two modules now says
+- The error for `xenon.ConfigModule` called inline in two modules now says
   to create it once and store it in a variable.
 
 ### Performance

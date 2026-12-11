@@ -1,4 +1,4 @@
-package nexgo
+package xenon
 
 import (
 	"reflect"
@@ -6,8 +6,8 @@ import (
 
 // ModuleOptions declares what a module provides, consumes and exposes.
 //
-//	var UsersModule = nexgo.Module(nexgo.ModuleOptions{
-//		Imports:     []*nexgo.ModuleDef{DatabaseModule},
+//	var UsersModule = xenon.Module(xenon.ModuleOptions{
+//		Imports:     []*xenon.ModuleDef{DatabaseModule},
 //		Controllers: []any{NewUsersController},
 //		Providers:   []any{NewUsersService, NewUsersRepository},
 //		Exports:     []any{NewUsersService},
@@ -54,7 +54,7 @@ type Provider struct {
 
 // Value registers an already-built value under its own type.
 //
-//	nexgo.Value(&Config{Port: 3000})
+//	xenon.Value(&Config{Port: 3000})
 func Value[T any](v T) Provider {
 	return Provider{token: reflect.TypeFor[T](), value: reflect.ValueOf(&v).Elem()}
 }
@@ -62,8 +62,8 @@ func Value[T any](v T) Provider {
 // Provide registers ctorOrValue under the token T. Use it to bind an
 // implementation to an interface:
 //
-//	nexgo.Provide[UserRepository](NewPostgresUserRepository)
-//	nexgo.Provide[Clock](realClock{})
+//	xenon.Provide[UserRepository](NewPostgresUserRepository)
+//	xenon.Provide[Clock](realClock{})
 func Provide[T any](ctorOrValue any) Provider {
 	tok := reflect.TypeFor[T]()
 	v := reflect.ValueOf(ctorOrValue)

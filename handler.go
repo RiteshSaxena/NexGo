@@ -1,4 +1,4 @@
-package nexgo
+package xenon
 
 import (
 	"fmt"
@@ -26,11 +26,11 @@ type buildCtx struct {
 //		Email string `json:"email" validate:"required,email"`
 //	}
 //
-//	func (c *UsersController) create(ctx *nexgo.Ctx, dto CreateUserDto) (*User, error) {
+//	func (c *UsersController) create(ctx *xenon.Ctx, dto CreateUserDto) (*User, error) {
 //		return c.users.Create(ctx.Context(), dto)
 //	}
 //
-//	r.Post("/", nexgo.Handle(c.create))
+//	r.Post("/", xenon.Handle(c.create))
 //
 // The result is serialized as JSON (strings as text/plain, []byte as
 // octet-stream, Responder values write themselves).
@@ -40,7 +40,7 @@ func Handle[Req, Res any](fn func(c *Ctx, in Req) (Res, error)) Endpoint {
 
 // Respond wraps a typed handler with no input DTO.
 //
-//	r.Get("/", nexgo.Respond(c.findAll)) // func(*nexgo.Ctx) ([]User, error)
+//	r.Get("/", xenon.Respond(c.findAll)) // func(*xenon.Ctx) ([]User, error)
 func Respond[Res any](fn func(c *Ctx) (Res, error)) Endpoint {
 	return respondEndpoint[Res]{fn: fn}
 }
@@ -136,7 +136,7 @@ func buildEndpoint(h any, b *buildCtx) (CallHandler, error) {
 	case nil:
 		return nil, fmt.Errorf("handler is nil")
 	}
-	return nil, fmt.Errorf("unsupported handler type %T: wrap typed handlers with nexgo.Handle(fn) or nexgo.Respond(fn), or use func(*nexgo.Ctx) error", h)
+	return nil, fmt.Errorf("unsupported handler type %T: wrap typed handlers with xenon.Handle(fn) or xenon.Respond(fn), or use func(*xenon.Ctx) error", h)
 }
 
 func writeResult(c *Ctx, res any, status int) error {

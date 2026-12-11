@@ -1,4 +1,4 @@
-package nexgo
+package xenon
 
 import (
 	"fmt"
@@ -96,7 +96,7 @@ type router struct {
 func (rt *router) add(method, path string, r *route) error {
 	mi := methodIndex(method)
 	if mi < 0 {
-		return fmt.Errorf("nexgo: unsupported method %q", method)
+		return fmt.Errorf("xenon: unsupported method %q", method)
 	}
 	if rt.trees[mi] == nil {
 		rt.trees[mi] = &node{}
@@ -111,18 +111,18 @@ func (rt *router) add(method, path string, r *route) error {
 		case strings.HasPrefix(seg, ":"):
 			name := seg[1:]
 			if name == "" {
-				return fmt.Errorf("nexgo: empty param name in %q", path)
+				return fmt.Errorf("xenon: empty param name in %q", path)
 			}
 			if n.param == nil {
 				n.param = &node{name: name}
 			} else if n.param.name != name {
-				return fmt.Errorf("nexgo: route %q: param :%s conflicts with existing :%s", path, name, n.param.name)
+				return fmt.Errorf("xenon: route %q: param :%s conflicts with existing :%s", path, name, n.param.name)
 			}
 			n = n.param
 			nParams++
 		case strings.HasPrefix(seg, "*"):
 			if rest != "" {
-				return fmt.Errorf("nexgo: wildcard must be the last segment in %q", path)
+				return fmt.Errorf("xenon: wildcard must be the last segment in %q", path)
 			}
 			name := seg[1:]
 			if name == "" {
@@ -152,10 +152,10 @@ func (rt *router) add(method, path string, r *route) error {
 		}
 	}
 	if nParams > maxParams {
-		return fmt.Errorf("nexgo: route %q has more than %d params", path, maxParams)
+		return fmt.Errorf("xenon: route %q has more than %d params", path, maxParams)
 	}
 	if n.route != nil {
-		return fmt.Errorf("nexgo: duplicate route %s %s", method, path)
+		return fmt.Errorf("xenon: duplicate route %s %s", method, path)
 	}
 	n.route = r
 	return nil

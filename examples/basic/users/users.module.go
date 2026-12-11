@@ -1,13 +1,13 @@
 package users
 
-import "github.com/riteshsaxena/nexgo"
+import "github.com/riteshsaxena/xenon"
 
-var Module = nexgo.Module(nexgo.ModuleOptions{
+var Module = xenon.Module(xenon.ModuleOptions{
 	Name:        "UsersModule",
 	Controllers: []any{NewUsersController},
 	Providers: []any{
 		NewUsersService,
-		nexgo.Provide[UserRepository](NewMemoryUserRepository),
+		xenon.Provide[UserRepository](NewMemoryUserRepository),
 	},
 	Exports: []any{NewUsersService},
 })

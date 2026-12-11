@@ -1,7 +1,7 @@
 # Controllers and routing
 
 Controllers declare HTTP routes. A controller is any type with a
-`Routes(*nexgo.Router)` method, created by a constructor listed in a module's
+`Routes(*xenon.Router)` method, created by a constructor listed in a module's
 `Controllers`.
 
 ```go
@@ -11,13 +11,13 @@ func NewUsersController(users *UsersService) *UsersController {
 	return &UsersController{users: users}
 }
 
-func (c *UsersController) Routes(r *nexgo.Router) {
+func (c *UsersController) Routes(r *xenon.Router) {
 	r.Prefix("/users")
-	r.Get("/", nexgo.Handle(c.findAll))
-	r.Get("/:id", nexgo.Handle(c.findOne))
-	r.Post("/", nexgo.Handle(c.create))
-	r.Patch("/:id", nexgo.Handle(c.update))
-	r.Delete("/:id", nexgo.Handle(c.remove), nexgo.HTTPCode(204))
+	r.Get("/", xenon.Handle(c.findAll))
+	r.Get("/:id", xenon.Handle(c.findOne))
+	r.Post("/", xenon.Handle(c.create))
+	r.Patch("/:id", xenon.Handle(c.update))
+	r.Delete("/:id", xenon.Handle(c.remove), xenon.HTTPCode(204))
 }
 ```
 
@@ -32,7 +32,7 @@ compiled into the router up front.
 | `r.All(path, h)` | every supported method |
 | `r.Handle(method, path, h)` | any supported method by name |
 
-Each takes `(path string, handler any, opts ...nexgo.RouteOption)`.
+Each takes `(path string, handler any, opts ...xenon.RouteOption)`.
 
 ## Path patterns
 
@@ -62,18 +62,18 @@ adds a prefix in front of every controller.
 guards, interceptors, pipes, filters and metadata, and can add its own:
 
 ```go
-func (c *UsersController) Routes(r *nexgo.Router) {
+func (c *UsersController) Routes(r *xenon.Router) {
 	r.Prefix("/users")
-	r.Get("/", nexgo.Handle(c.findAll)) // public
+	r.Get("/", xenon.Handle(c.findAll)) // public
 
-	r.Group("", func(admin *nexgo.Router) {
+	r.Group("", func(admin *xenon.Router) {
 		admin.UseGuards(NewAuthGuard, AdminOnly)
-		admin.Post("/", nexgo.Handle(c.create))
-		admin.Delete("/:id", nexgo.Handle(c.remove))
+		admin.Post("/", xenon.Handle(c.create))
+		admin.Delete("/:id", xenon.Handle(c.remove))
 	})
 
-	r.Group("/:id/posts", func(posts *nexgo.Router) {
-		posts.Get("/", nexgo.Handle(c.listPosts)) // GET /users/:id/posts
+	r.Group("/:id/posts", func(posts *xenon.Router) {
+		posts.Get("/", xenon.Handle(c.listPosts)) // GET /users/:id/posts
 	})
 }
 ```
@@ -89,27 +89,27 @@ Options passed after the handler apply to that route only:
 
 | Option | Effect |
 |---|---|
-| `nexgo.HTTPCode(code)` | Success status. Default: `201` for POST, `200` otherwise. |
-| `nexgo.Header(name, value)` | Static response header. |
-| `nexgo.BodyLimit(n)` | Maximum request body size for this route, replacing `WithMaxBodySize`. `0` or less removes the limit. |
-| `nexgo.Guards(...)` | Route guards ([pipeline](pipeline.md#guards)). |
-| `nexgo.Interceptors(...)` | Route interceptors. |
-| `nexgo.Pipes(...)` | Route pipes. |
-| `nexgo.Filters(...)` | Route exception filters ([errors](errors.md)). |
-| `nexgo.Middlewares(...)` | Route middleware. |
-| `nexgo.Meta(key, value)` | Metadata readable with `c.Meta(key)`. |
-| `nexgo.Compose(opts...)` | Bundles several options into one. |
+| `xenon.HTTPCode(code)` | Success status. Default: `201` for POST, `200` otherwise. |
+| `xenon.Header(name, value)` | Static response header. |
+| `xenon.BodyLimit(n)` | Maximum request body size for this route, replacing `WithMaxBodySize`. `0` or less removes the limit. |
+| `xenon.Guards(...)` | Route guards ([pipeline](pipeline.md#guards)). |
+| `xenon.Interceptors(...)` | Route interceptors. |
+| `xenon.Pipes(...)` | Route pipes. |
+| `xenon.Filters(...)` | Route exception filters ([errors](errors.md)). |
+| `xenon.Middlewares(...)` | Route middleware. |
+| `xenon.Meta(key, value)` | Metadata readable with `c.Meta(key)`. |
+| `xenon.Compose(opts...)` | Bundles several options into one. |
 
 Build your own options from these:
 
 ```go
-func Roles(roles ...string) nexgo.RouteOption { return nexgo.Meta("roles", roles) }
+func Roles(roles ...string) xenon.RouteOption { return xenon.Meta("roles", roles) }
 
-func AdminEndpoint() nexgo.RouteOption {
-	return nexgo.Compose(Roles("admin"), nexgo.Guards(NewAuthGuard, RolesGuard))
+func AdminEndpoint() xenon.RouteOption {
+	return xenon.Compose(Roles("admin"), xenon.Guards(NewAuthGuard, RolesGuard))
 }
 
-r.Delete("/:id", nexgo.Handle(c.remove), AdminEndpoint(), nexgo.HTTPCode(204))
+r.Delete("/:id", xenon.Handle(c.remove), AdminEndpoint(), xenon.HTTPCode(204))
 ```
 
 ## Handler types
@@ -118,12 +118,12 @@ r.Delete("/:id", nexgo.Handle(c.remove), AdminEndpoint(), nexgo.HTTPCode(204))
 
 ```go
 // With input: In is bound from the request and validated first.
-func (c *UsersController) findOne(ctx *nexgo.Ctx, in UserIDParam) (User, error)
-r.Get("/:id", nexgo.Handle(c.findOne))
+func (c *UsersController) findOne(ctx *xenon.Ctx, in UserIDParam) (User, error)
+r.Get("/:id", xenon.Handle(c.findOne))
 
 // Without input.
-func (c *UsersController) findAll(ctx *nexgo.Ctx) ([]User, error)
-r.Get("/", nexgo.Respond(c.findAll))
+func (c *UsersController) findAll(ctx *xenon.Ctx) ([]User, error)
+r.Get("/", xenon.Respond(c.findAll))
 ```
 
 `In` must be a struct. [Request input and validation](validation.md)
@@ -135,10 +135,10 @@ error to send an error response instead.
 When you want full control over the response:
 
 ```go
-r.Get("/download/:name", func(c *nexgo.Ctx) error {
+r.Get("/download/:name", func(c *xenon.Ctx) error {
 	f, err := os.Open(filepath.Join(dir, filepath.Base(c.Param("name"))))
 	if err != nil {
-		return nexgo.NotFound("file not found")
+		return xenon.NotFound("file not found")
 	}
 	defer f.Close()
 	c.SetHeader("Content-Type", "application/octet-stream")
@@ -166,32 +166,32 @@ What a typed handler returns decides the response:
 | a struct, slice, map, number… | JSON, `Content-Type: application/json; charset=utf-8` |
 | `string` | `text/plain; charset=utf-8` |
 | `[]byte` | `application/octet-stream` |
-| a type implementing `nexgo.Responder` | whatever its `Respond(c, status)` writes |
+| a type implementing `xenon.Responder` | whatever its `Respond(c, status)` writes |
 | `nil` (nil interface) | status code only, empty body |
 | anything, with status `204` or `304` | status code only, empty body |
 | anything, after the handler already wrote a response | nothing more is written |
 
 JSON is encoded with `encoding/json/v2`. Nil slices encode as `[]`, nil maps
 as `{}`, and map keys are not sorted. Switch encoders with
-`nexgo.WithJSONCodec` (see [The application](application.md#options)).
+`xenon.WithJSONCodec` (see [The application](application.md#options)).
 
 ### Custom responses with `Responder`
 
 ```go
 type CSV struct{ Rows [][]string }
 
-func (r CSV) Respond(c *nexgo.Ctx, status int) error {
+func (r CSV) Respond(c *xenon.Ctx, status int) error {
 	c.SetHeader("Content-Type", "text/csv")
 	c.Response().WriteHeader(status)
 	return csv.NewWriter(c.Response()).WriteAll(r.Rows)
 }
 
-func (c *ReportsController) export(ctx *nexgo.Ctx) (CSV, error) { ... }
+func (c *ReportsController) export(ctx *xenon.Ctx) (CSV, error) { ... }
 ```
 
 ## The `Ctx`
 
-Every handler, guard, interceptor, pipe and filter receives a `*nexgo.Ctx`.
+Every handler, guard, interceptor, pipe and filter receives a `*xenon.Ctx`.
 
 | Request | |
 |---|---|
@@ -218,9 +218,9 @@ Every handler, guard, interceptor, pipe and filter receives a `*nexgo.Ctx`.
 | Request-scoped data | |
 |---|---|
 | `c.Set(key, v)`, `c.Get(key)` | store a value for the rest of the request, such as the authenticated user |
-| `nexgo.Local[T](c, key)` | typed `Get` |
-| `c.Meta(key)` | route metadata from `nexgo.Meta` / `SetMeta` |
+| `xenon.Local[T](c, key)` | typed `Get` |
+| `c.Meta(key)` | route metadata from `xenon.Meta` / `SetMeta` |
 
-> **Ctx values are reused across requests.** Don't keep a `*nexgo.Ctx`
+> **Ctx values are reused across requests.** Don't keep a `*xenon.Ctx`
 > after the handler returns, and don't use it from a goroutine that outlives
 > the handler. Copy the values you need first.

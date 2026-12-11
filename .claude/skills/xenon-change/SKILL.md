@@ -1,9 +1,9 @@
 ---
-name: nexgo-change
-description: Checklist for changing the NexGo framework itself (this repository) - fixing a bug, adding a feature or option, or touching the router, binder, validator, DI container, OpenAPI generator or request pipeline. Use before editing any non-test .go file in the repo root, and again before reporting the work as done.
+name: xenon-change
+description: Checklist for changing the Xenon framework itself (this repository) - fixing a bug, adding a feature or option, or touching the router, binder, validator, DI container, OpenAPI generator or request pipeline. Use before editing any non-test .go file in the repo root, and again before reporting the work as done.
 ---
 
-# Changing NexGo
+# Changing Xenon
 
 Read [AGENTS.md](../../../AGENTS.md) first for the file map and invariants.
 Then work through this checklist.
@@ -13,7 +13,7 @@ Then work through this checklist.
 - **Request path?** The router, `ctx.go`, `bind.go`, `validate.go`, `handler.go`, `dispatch`/`serve`, the closures built in `compileRoute`, or the built-in middleware. If yes, take benchmark numbers **before** editing:
 
   ```bash
-  go test -run '^$' -bench . -benchmem -count 5 . | tee /tmp/nexgo-before.txt
+  go test -run '^$' -bench . -benchmem -count 5 . | tee /tmp/xenon-before.txt
   ```
 
 - **Startup only?** The container, `compile*` functions, OpenAPI, config, route options. Correctness matters most, and speed is secondary.
@@ -30,7 +30,7 @@ Then work through this checklist.
 
 - **No reflection per request.** Compute everything at startup and capture it in closures.
 - **Misconfiguration fails at startup.** Use an error from `Create`/`Init`, or a panic for setup misuse such as calling config methods after `Init`. Never ignore it silently.
-- **Error messages start with `nexgo:`**, name the thing at fault (type, field, route, option), and suggest a fix.
+- **Error messages start with `xenon:`**, name the thing at fault (type, field, route, option), and suggest a fix.
 - **`encoding/json/v2` traps:**
   - `omitzero` for bools and numbers, and for pointers to empty slices that must still appear
   - `json.Deterministic(true)` for stable output
@@ -42,7 +42,7 @@ Then work through this checklist.
 ## 4. Test
 
 - **Features:** add tests in `features_test.go` or a file named after the feature. Use `mustApp`, `call`, `serveReq` and `ctrlFunc`.
-- **Untrusted input:** if the change parses it (paths, query strings, headers, bodies, env files), extend or add a fuzz target. If NexGo reimplements a standard library behavior for speed, compare against the standard library, as `FuzzQueryScan` does.
+- **Untrusted input:** if the change parses it (paths, query strings, headers, bodies, env files), extend or add a fuzz target. If Xenon reimplements a standard library behavior for speed, compare against the standard library, as `FuzzQueryScan` does.
 - **Run everything:**
 
   ```bash
@@ -57,15 +57,15 @@ Then work through this checklist.
 ## 5. Performance (request-path changes)
 
 ```bash
-go test -run '^$' -bench . -benchmem -count 5 . | tee /tmp/nexgo-after.txt
+go test -run '^$' -bench . -benchmem -count 5 . | tee /tmp/xenon-after.txt
 ```
 
 - **Compare medians** of ns/op, B/op and allocs/op against the "before" numbers.
 - **Allocations must not go up** without a stated reason. If they do, profile:
 
   ```bash
-  go test -run '^$' -bench <Name> -benchmem -memprofile /tmp/mem.out -o /tmp/nexgo.test .
-  go tool pprof -sample_index=alloc_objects -top /tmp/nexgo.test /tmp/mem.out
+  go test -run '^$' -bench <Name> -benchmem -memprofile /tmp/mem.out -o /tmp/xenon.test .
+  go tool pprof -sample_index=alloc_objects -top /tmp/xenon.test /tmp/mem.out
   ```
 
 - **Common culprits:**
@@ -85,13 +85,13 @@ go test -run '^$' -bench . -benchmem -count 5 . | tee /tmp/nexgo-after.txt
   ```bash
   mkdir -p /tmp/doccheck && cd /tmp/doccheck
   go mod init doccheck
-  go mod edit -require github.com/riteshsaxena/nexgo@v0.0.0 -replace github.com/riteshsaxena/nexgo=<repo path>
+  go mod edit -require github.com/riteshsaxena/xenon@v0.0.0 -replace github.com/riteshsaxena/xenon=<repo path>
   # paste the example into main.go or a _test.go, then: go vet ./... && go test ./...
   ```
 
 - **The example app:** if the feature is something apps commonly use, show it in `examples/basic` and cover it in that app's tests.
-- **The user skill:** if user-facing API changed, update `skills/nexgo-app/` (SKILL.md and reference/) so agents building apps learn it.
-- **Wording:** describe NexGo on its own terms, without comparing it to frameworks from other languages.
+- **The user skill:** if user-facing API changed, update `skills/xenon-app/` (SKILL.md and reference/) so agents building apps learn it.
+- **Wording:** describe Xenon on its own terms, without comparing it to frameworks from other languages.
 
 ## 7. Report
 

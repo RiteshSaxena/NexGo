@@ -1,4 +1,4 @@
-// A small NexGo app. Run it with:
+// A small Xenon app. Run it with:
 //
 //	go run ./examples/basic
 //	curl localhost:3000/api/users
@@ -12,17 +12,17 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/riteshsaxena/nexgo"
-	"github.com/riteshsaxena/nexgo/examples/basic/config"
-	"github.com/riteshsaxena/nexgo/examples/basic/users"
+	"github.com/riteshsaxena/xenon"
+	"github.com/riteshsaxena/xenon/examples/basic/config"
+	"github.com/riteshsaxena/xenon/examples/basic/users"
 )
 
 type HealthController struct{}
 
 func NewHealthController() *HealthController { return &HealthController{} }
 
-func (h *HealthController) Routes(r *nexgo.Router) {
-	r.Get("/health", nexgo.Respond(func(*nexgo.Ctx) (map[string]string, error) {
+func (h *HealthController) Routes(r *xenon.Router) {
+	r.Get("/health", xenon.Respond(func(*xenon.Ctx) (map[string]string, error) {
 		return map[string]string{"status": "ok"}, nil
 	}))
 }
@@ -30,31 +30,31 @@ func (h *HealthController) Routes(r *nexgo.Router) {
 // ResponseTime is a global interceptor.
 type ResponseTime struct{}
 
-func (ResponseTime) Intercept(c *nexgo.Ctx, next nexgo.CallHandler) (any, error) {
+func (ResponseTime) Intercept(c *xenon.Ctx, next xenon.CallHandler) (any, error) {
 	start := time.Now()
 	res, err := next(c)
 	c.SetHeader("X-Response-Time", time.Since(start).String())
 	return res, err
 }
 
-var AppModule = nexgo.Module(nexgo.ModuleOptions{
+var AppModule = xenon.Module(xenon.ModuleOptions{
 	Name:        "AppModule",
-	Imports:     []*nexgo.ModuleDef{config.Module, users.Module},
+	Imports:     []*xenon.ModuleDef{config.Module, users.Module},
 	Controllers: []any{NewHealthController},
 })
 
-func NewApp(opts ...nexgo.Option) (*nexgo.App, error) {
-	opts = append([]nexgo.Option{nexgo.WithOpenAPI(nexgo.OpenAPIOptions{
-		Title:           "NexGo example",
+func NewApp(opts ...xenon.Option) (*xenon.App, error) {
+	opts = append([]xenon.Option{xenon.WithOpenAPI(xenon.OpenAPIOptions{
+		Title:           "Xenon example",
 		Version:         "1.0.0",
-		SecuritySchemes: map[string]nexgo.SecurityScheme{"bearer": nexgo.BearerAuth("")},
+		SecuritySchemes: map[string]xenon.SecurityScheme{"bearer": xenon.BearerAuth("")},
 	})}, opts...)
-	app, err := nexgo.Create(AppModule, opts...)
+	app, err := xenon.Create(AppModule, opts...)
 	if err != nil {
 		return nil, err
 	}
 	app.SetGlobalPrefix("/api")
-	app.Use(nexgo.RequestID(), nexgo.CORS(nexgo.CORSOptions{}))
+	app.Use(xenon.RequestID(), xenon.CORS(xenon.CORSOptions{}))
 	app.UseGlobalInterceptors(ResponseTime{})
 	return app, nil
 }
@@ -64,8 +64,8 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	cfg := nexgo.MustGet[*config.Config](app)
-	app.Use(nexgo.RequestLogger())
+	cfg := xenon.MustGet[*config.Config](app)
+	app.Use(xenon.RequestLogger())
 	if err := app.Listen(":" + strconv.Itoa(cfg.Port)); err != nil {
 		log.Fatal(err)
 	}
