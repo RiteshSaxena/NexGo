@@ -11,6 +11,12 @@ declare routes). Handlers receive a typed, validated input struct and return
 `(T, error)`. All wiring happens at startup, so wiring mistakes show up as
 errors from `nexgo.Create` or `app.Init()`, never at request time.
 
+Modules are optional. For a small service, or when the project already wires
+its own dependencies, use `nexgo.New()` and add routes on the app
+(`app.Get(...)`, `app.Group(...)`) or `app.Register(controller)`. Follow the
+project's existing style: don't introduce modules into an app built with
+`New`, or the reverse.
+
 Look up exact signatures in [reference/api.md](reference/api.md). Recipes for
 guards, interceptors, pipes, filters, middleware, config, OpenAPI and tests
 are in [reference/recipes.md](reference/recipes.md).
@@ -166,14 +172,16 @@ func NewApp(opts ...nexgo.Option) (*nexgo.App, error) {
 | `header:"X-Trace-Id"` | request header |
 | *(none)* | JSON body, matched by `json` tag. Matching is **case-sensitive**, and unknown keys are ignored. |
 | `default:"20"` | used when the value is missing or empty. On a slice `query` field: a comma list, `default:"a,b"`. |
-| `validate:"..."` | `required`, `omitempty`, `min=`, `max=`, `len=`, `email`, `url`, `uuid`, `oneof=a b` |
+| `validate:"..."` | `required`, `omitempty`, `min=`, `max=`, `len=`, `email`, `url`, `uuid`, `oneof=a b`, `datetime=2006-01-02` |
+| `message:"..."` | replaces the messages of that field's rules |
 
 - **Field types:** string, bool, ints, uints, floats, `time.Duration`, any `encoding.TextUnmarshaler` (`time.Time`, UUIDs), pointers to these (optional, so `nil` when absent), and slices of these for `query`.
 - **Pointer fields** take value rules on what they point to; `nil` passes (`validate:"omitempty,min=1"` on `*int`), and `required` rejects `nil`. Use them for optional inputs and PATCH bodies.
-- **Unknown JSON keys** are ignored. Reject them with a custom codec (`WithJSONCodec`) using `json.RejectUnknownMembers(true)`.
-- **Validation errors** are collected and returned together as a 400 with a `message` list.
+- **Unknown JSON keys** are ignored. `nexgo.WithStrictBody()` rejects them as a validation error (rule `unknown`).
+- **Validation errors** are collected into a `*nexgo.ValidationError` (`Errors []FieldError{Field, Rule, Param, Message}`), sent by default as a 400 with a `message` list. `nexgo.WithValidationStatus(422)` changes the status; a filter using `errors.As(err, &ve)` can send any format.
+- **PATCH bodies:** use `nexgo.Optional[T]` to tell a left-out key (`!Present`) from `null` (`Null`). Rules apply to `Value` when one was sent.
 - **Nested structs**, `*struct`, `[]struct` and `[]*struct` are validated recursively.
-- **Custom checks:** give the DTO a `Validate() error` method, or use a pipe.
+- **Custom checks:** give the DTO a `Validate() error` method returning `nexgo.NewValidationError(nexgo.FieldError{...})`, or use a pipe.
 - **Source tags** (`param`, `query`, `header`) work on fields of the input struct or of structs embedded by value (exported or not), never inside a named nested struct field or an embedded pointer. `param` names must exist in the route path. Startup fails otherwise, as it does for a `default` that doesn't convert or breaks the field's own rules.
 
 ## Rules that prevent most mistakes

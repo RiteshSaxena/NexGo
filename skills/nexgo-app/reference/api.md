@@ -7,6 +7,10 @@ Full docs: `go doc -all github.com/riteshsaxena/nexgo`.
 
 ```go
 app, err := nexgo.Create(root *nexgo.ModuleDef, opts ...nexgo.Option) // builds providers, runs OnModuleInit
+app := nexgo.New(opts...)                  // no modules or DI; panics on inconsistent options
+app.Get/Post/Put/Patch/Delete/Head/Options/All(path, h, opts...) // routes on the app (New or Create)
+app.Handle(method, path, h, opts...); app.Group(prefix, func(g *nexgo.Router){...})
+app.Register(ctrls ...nexgo.Controller)    // controller values you built; hooks still run
 app.SetGlobalPrefix("/api")
 app.Use(mw ...any)                         // Middleware, MiddlewareHandler, or constructor
 app.UseGlobalGuards(g ...any)              // instance, func, or constructor (root-module deps)
@@ -26,7 +30,8 @@ v, err := nexgo.Get[T](app); v := nexgo.MustGet[T](app) // fetch a provider
 
 Options: `WithLogger(*slog.Logger)`, `WithJSONCodec(c)`, `WithMaxBodySize(n)`,
 `WithoutValidation()`, `WithShutdownTimeout(d)`, `WithServer(func(*http.Server))`,
-`WithQuietRoutes()`, `WithOpenAPI(OpenAPIOptions{...})`, `Override[T](value)`.
+`WithQuietRoutes()`, `WithOpenAPI(OpenAPIOptions{...})`, `Override[T](value)`,
+`WithValidationStatus(422)`, `WithStrictBody()`.
 
 ## Modules and providers
 
@@ -35,7 +40,7 @@ nexgo.Module(nexgo.ModuleOptions{
 	Name        string
 	Imports     []*nexgo.ModuleDef
 	Providers   []any // constructors func(deps...) T | (T, error), or Value/Provide
-	Controllers []any // constructors returning a type with Routes(*nexgo.Router)
+	Controllers []any // constructors returning a type with Routes(*nexgo.Router), or such values
 	Exports     []any // constructor, nexgo.Token[T](), Provider, or an imported *ModuleDef
 	Global      bool  // exports visible everywhere
 })
@@ -124,6 +129,12 @@ Built-in middleware: `RequestLogger()`, `RequestID()`, `CORS(CORSOptions{...})`,
 `InternalServerError`. `.WithCause(err)` keeps the cause for logs and `errors.Is`.
 Response body: `{"statusCode":N,"message":string|[]string,"error":"Status Text"}`
 (`nexgo.ErrorBody`).
+
+Validation: `*nexgo.ValidationError{Status int; Errors []nexgo.FieldError}`,
+`FieldError{Field, Rule, Param, Message}`, `nexgo.NewValidationError(fieldErrs...)`.
+`errors.As` finds it as `*ValidationError` or `*HTTPError`.
+
+`nexgo.Optional[T]{Value T; Present, Null bool}` for PATCH bodies, `nexgo.Some(v)`, `o.Get() (T, bool)`.
 
 ## Config
 

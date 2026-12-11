@@ -101,6 +101,41 @@ var DomainErrors = nexgo.FilterFunc(func(c *nexgo.Ctx, err error) error {
 
 Return `nil` only after writing a response yourself (`c.JSON(...)`).
 
+## Your own validation error format, with 422
+
+```go
+type apiError struct {
+	Field   string `json:"field"`
+	Message string `json:"message"`
+}
+
+var ValidationFormat = nexgo.FilterFunc(func(c *nexgo.Ctx, err error) error {
+	var ve *nexgo.ValidationError
+	if !errors.As(err, &ve) {
+		return err
+	}
+	out := make([]apiError, len(ve.Errors))
+	for i, f := range ve.Errors {
+		out[i] = apiError{Field: f.Field, Message: f.Message}
+	}
+	return c.JSON(ve.Status, map[string]any{"errors": out})
+})
+
+// nexgo.Create(AppModule, nexgo.WithValidationStatus(422), nexgo.WithStrictBody())
+// app.UseGlobalFilters(ValidationFormat)
+```
+
+## PATCH: absent vs null
+
+```go
+type UpdateTaskDto struct {
+	DueDate    nexgo.Optional[string] `json:"dueDate" validate:"datetime=2006-01-02" message:"Due date must use YYYY-MM-DD"`
+	AssigneeID nexgo.Optional[int]    `json:"assigneeId" validate:"min=1"`
+}
+
+// !in.DueDate.Present: keep; in.DueDate.Null: clear; else set in.DueDate.Value
+```
+
 ## Middleware with dependencies
 
 ```go

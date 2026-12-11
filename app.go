@@ -50,16 +50,21 @@ type App struct {
 	codec   JSONCodec
 	maxBody int64
 
-	validate        bool
-	globalPrefix    string
-	globalMW        []any
-	globalGuards    []any
-	globalIcpts     []any
-	globalFilters   []any
-	globalPipes     []any
-	shutdownTimeout time.Duration
-	serverOpts      []func(*http.Server)
-	quietRoutes     bool
+	validate         bool
+	validationStatus int
+	strictBody       bool
+	globalPrefix     string
+	globalMW         []any
+	globalGuards     []any
+	globalIcpts      []any
+	globalFilters    []any
+	direct           *Router     // routes added on the App itself
+	directDefs       []*routeDef // what direct collects
+	registered       []Controller
+	globalPipes      []any
+	shutdownTimeout  time.Duration
+	serverOpts       []func(*http.Server)
+	quietRoutes      bool
 
 	// Resolved once during Init.
 	guards       []Guard
@@ -128,6 +133,26 @@ func WithMaxBodySize(n int64) Option { return func(a *App) { a.maxBody = n } }
 // WithoutValidation turns off `validate` struct-tag checks.
 func WithoutValidation() Option { return func(a *App) { a.validate = false } }
 
+// WithValidationStatus sets the status of validation failures (default
+// 400), such as 422 Unprocessable Entity. It applies to every
+// ValidationError whose Status is zero: failed `validate` rules, unknown body
+// keys under WithStrictBody, and ValidationErrors your own code returns.
+// Malformed JSON and values that can't be converted (an "abc" path param
+// for an int field) stay 400.
+func WithValidationStatus(status int) Option {
+	if status < 400 || status > 599 {
+		panic(fmt.Sprintf("nexgo: WithValidationStatus(%d): the status must be a 4xx or 5xx code", status))
+	}
+	return func(a *App) { a.validationStatus = status }
+}
+
+// WithStrictBody rejects JSON bodies with keys that match no field of the
+// input struct, at any depth, with a ValidationError whose FieldError has
+// Rule "unknown" and names the key ("items.0.colour"). Decoding stops at the
+// first unknown key, so only that one is reported. It needs the built-in
+// JSON codec: Create fails if WithJSONCodec sets another.
+func WithStrictBody() Option { return func(a *App) { a.strictBody = true } }
+
 // WithShutdownTimeout bounds graceful shutdown (default 10s).
 func WithShutdownTimeout(d time.Duration) Option { return func(a *App) { a.shutdownTimeout = d } }
 
@@ -151,21 +176,48 @@ func Override[T any](value T) Option {
 	}
 }
 
+// New returns an App without modules or dependency injection. Add routes on
+// the App itself and register controllers you have built yourself:
+//
+//	app := nexgo.New()
+//	app.Get("/health", func(c *nexgo.Ctx) error { return c.Text(200, "ok") })
+//	app.Post("/users", nexgo.Handle(users.Create), nexgo.Guards(auth))
+//	app.Register(NewOrdersController(db))
+//	app.Listen(":3000")
+//
+// Everything else works as with Create: typed handlers, validation, guards,
+// interceptors, pipes, filters, middleware, OpenAPI and lifecycle hooks on
+// registered controllers. Enhancers are passed as values; a constructor with
+// parameters fails at Init, since there are no providers to inject. New
+// panics if the options are inconsistent (Create would return the error).
+func New(opts ...Option) *App {
+	app, err := Create(Module(ModuleOptions{Name: "App"}), opts...)
+	if err != nil {
+		panic(err)
+	}
+	return app
+}
+
 // Create builds the dependency graph from the root module, instantiates every
 // provider and controller, and runs OnModuleInit hooks.
 func Create(root *ModuleDef, opts ...Option) (*App, error) {
 	a := &App{
-		c:               newContainer(),
-		logger:          slog.Default(),
-		codec:           stdJSON{},
-		maxBody:         4 << 20,
-		validate:        true,
-		shutdownTimeout: 10 * time.Second,
-		groups:          map[*Router]*resolvedGroup{},
-		closed:          make(chan struct{}),
+		c:                newContainer(),
+		logger:           slog.Default(),
+		codec:            stdJSON{},
+		maxBody:          4 << 20,
+		validate:         true,
+		validationStatus: http.StatusBadRequest,
+		shutdownTimeout:  10 * time.Second,
+		groups:           map[*Router]*resolvedGroup{},
+		closed:           make(chan struct{}),
 	}
 	for _, o := range opts {
 		o(a)
+	}
+	if _, std := a.codec.(stdJSON); a.strictBody && !std {
+		return nil, errors.New("nexgo: WithStrictBody needs the built-in JSON codec, but WithJSONCodec sets another; " +
+			"reject unknown keys in your codec instead, or drop one of the options")
 	}
 	a.pool.New = func() any { return &Ctx{app: a} }
 	a.c.builtins[reflect.TypeFor[*slog.Logger]()] = reflect.ValueOf(a.logger)
@@ -265,6 +317,84 @@ func (a *App) UseGlobalPipes(p ...any) *App {
 	return a
 }
 
+func (a *App) directRouter() *Router {
+	if a.direct == nil {
+		a.direct = &Router{routes: &a.directDefs}
+	}
+	return a.direct
+}
+
+// Get adds a GET route on the App itself, outside any controller. It works
+// with New and with Create, and like the other setup methods it panics after
+// Init. The global prefix, middleware and enhancers apply as usual.
+func (a *App) Get(path string, h any, opts ...RouteOption) *App {
+	return a.addRoute("Get", http.MethodGet, path, h, opts)
+}
+
+// Post adds a POST route on the App itself (see Get).
+func (a *App) Post(path string, h any, opts ...RouteOption) *App {
+	return a.addRoute("Post", http.MethodPost, path, h, opts)
+}
+
+// Put adds a PUT route on the App itself (see Get).
+func (a *App) Put(path string, h any, opts ...RouteOption) *App {
+	return a.addRoute("Put", http.MethodPut, path, h, opts)
+}
+
+// Patch adds a PATCH route on the App itself (see Get).
+func (a *App) Patch(path string, h any, opts ...RouteOption) *App {
+	return a.addRoute("Patch", http.MethodPatch, path, h, opts)
+}
+
+// Delete adds a DELETE route on the App itself (see Get).
+func (a *App) Delete(path string, h any, opts ...RouteOption) *App {
+	return a.addRoute("Delete", http.MethodDelete, path, h, opts)
+}
+
+// Head adds a HEAD route on the App itself (see Get).
+func (a *App) Head(path string, h any, opts ...RouteOption) *App {
+	return a.addRoute("Head", http.MethodHead, path, h, opts)
+}
+
+// Options adds an OPTIONS route on the App itself (see Get).
+func (a *App) Options(path string, h any, opts ...RouteOption) *App {
+	return a.addRoute("Options", http.MethodOptions, path, h, opts)
+}
+
+// All adds a route for every method on the App itself (see Get).
+func (a *App) All(path string, h any, opts ...RouteOption) *App {
+	return a.addRoute("All", "ALL", path, h, opts)
+}
+
+// Handle adds a route for method on the App itself. h takes the same forms
+// as Router.Handle.
+func (a *App) Handle(method, path string, h any, opts ...RouteOption) *App {
+	return a.addRoute("Handle", method, path, h, opts)
+}
+
+func (a *App) addRoute(caller, method, path string, h any, opts []RouteOption) *App {
+	a.mustConfigure(caller)
+	a.directRouter().Handle(method, path, h, opts...)
+	return a
+}
+
+// Group adds routes under a common prefix on the App itself. Inside fn, the
+// Router's Use, UseGuards and other methods apply to the group only.
+func (a *App) Group(prefix string, fn func(g *Router)) *App {
+	a.mustConfigure("Group")
+	a.directRouter().Group(prefix, fn)
+	return a
+}
+
+// Register mounts controllers you have built yourself, without dependency
+// injection. Their lifecycle hooks (OnModuleInit and the rest) run like
+// those of injected controllers. Register panics after Init.
+func (a *App) Register(ctrls ...Controller) *App {
+	a.mustConfigure("Register")
+	a.registered = append(a.registered, ctrls...)
+	return a
+}
+
 func (a *App) mustConfigure(method string) {
 	if a.initStarted.Load() {
 		panic("nexgo: " + method + " called after the application was initialized; " +
@@ -315,6 +445,17 @@ func (a *App) init() error {
 			if err := a.mountController(m, ctrl); err != nil {
 				return err
 			}
+		}
+	}
+	for _, ctrl := range a.registered {
+		a.c.track(ctrl) // for its lifecycle hooks
+		if err := a.mountController(a.root, ctrl); err != nil {
+			return err
+		}
+	}
+	for _, rd := range a.directDefs {
+		if err := a.compileRoute(a.root, "App", rd); err != nil {
+			return fmt.Errorf("nexgo: App %s %s: %w", rd.method, rd.path, err)
 		}
 	}
 	a.routesReady.Store(true) // app.OpenAPI() works from here on, even inside Init
@@ -404,7 +545,7 @@ func (a *App) compileRoute(m *moduleInst, ctrlName string, rd *routeDef) error {
 		meta[k] = v
 	}
 
-	core, err := buildEndpoint(rd.handler, &buildCtx{pipes: pipes, validate: a.validate})
+	core, err := buildEndpoint(rd.handler, &buildCtx{pipes: pipes, validate: a.validate, validationStatus: a.validationStatus})
 	if err != nil {
 		return err
 	}
@@ -768,6 +909,9 @@ func (a *App) dispatch(c *Ctx) error {
 }
 
 func (a *App) handleError(c *Ctx, filters []ExceptionFilter, err error) {
+	if ve, ok := err.(*ValidationError); ok && ve.Status == 0 {
+		ve.Status = a.validationStatus // filters see the status that will be sent
+	}
 	for _, f := range filters {
 		if err = f.Catch(c, err); err == nil {
 			return

@@ -76,6 +76,11 @@ func (c *container) build(root *ModuleDef) (*moduleInst, error) {
 			}
 		}
 		for _, ctor := range m.def.opts.Controllers {
+			if ctrl, ok := ctor.(Controller); ok { // built by the caller, not a constructor
+				m.controllers = append(m.controllers, ctrl)
+				c.track(ctrl)
+				continue
+			}
 			v, err := c.invoke(m, ctor, "controller")
 			if err != nil {
 				return nil, err

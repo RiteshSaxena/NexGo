@@ -137,7 +137,7 @@ type configField struct {
 	set       func(unsafe.Pointer, string) error
 	omitempty bool
 	isZero    check
-	rules     []rule
+	rules     []fieldRule
 }
 
 func walkConfig(t reflect.Type, base uintptr, prefix string, out *[]configField) error {
@@ -229,6 +229,14 @@ func walkConfig(t reflect.Type, base uintptr, prefix string, out *[]configField)
 		}
 		if broken != "" && !(cf.omitempty && cf.isZero(def)) {
 			return fmt.Errorf("nexgo: config field %s.%s: %w", t, f.Name, defaultBreaksRule(cf.def, broken))
+		}
+		if msg, ok := f.Tag.Lookup("message"); ok {
+			if len(cf.rules) == 0 {
+				return fmt.Errorf("nexgo: config field %s.%s has a message tag but no validate rules for it to replace", t, f.Name)
+			}
+			for i := range cf.rules {
+				cf.rules[i].msg, cf.rules[i].custom = msg, true
+			}
 		}
 		*out = append(*out, cf)
 	}

@@ -50,7 +50,8 @@ NexGo documents:
 | `doc:"..."` | `description` |
 | the result type | the success response schema. `string` is `text/plain`, `[]byte` is `application/octet-stream`. Named string types and pointers (`*string`) are sent and documented as JSON. |
 | the success status | `201` for POST, `200` otherwise, or `HTTPCode` |
-| a typed input | a `400` response with the error schema |
+| a typed input | a `400` response with the error schema, plus the `WithValidationStatus` status (such as `422`) when it differs |
+| an `Optional[T]` field | `T`'s schema or `null` (not nullable when `required`) |
 | any guard | a `403` response |
 | the controller name | a tag: `UsersController` becomes `Users` |
 

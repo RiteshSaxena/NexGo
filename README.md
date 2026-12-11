@@ -112,6 +112,20 @@ $ curl localhost:3000/greet/A
 {"statusCode":400,"message":["name must be longer than or equal to 2 characters"],"error":"Bad Request"}
 ```
 
+Modules are optional. The same endpoint without them:
+
+```go
+func main() {
+	app := nexgo.New()
+	app.Get("/greet/:name", nexgo.Handle(func(c *nexgo.Ctx, in GreetParams) (Greeting, error) {
+		return Greeting{Message: "Hello, " + in.Name + "!"}, nil
+	}))
+	log.Fatal(app.Listen(":3000"))
+}
+```
+
+See [Without modules](docs/application.md#without-modules).
+
 ## Performance
 
 These benchmarks run the full NexGo pipeline (routing, injected controller,

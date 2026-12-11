@@ -112,7 +112,7 @@ func (a *App) generateSpec() ([]byte, error) {
 		if a.openapiOpts != nil {
 			opts = *a.openapiOpts
 		}
-		a.spec, a.specErr = generateOpenAPI(a.docs, opts)
+		a.spec, a.specErr = generateOpenAPI(a.docs, opts, a.validationStatus)
 	})
 	return a.spec, a.specErr
 }
@@ -368,7 +368,7 @@ func (ps *Props) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 
 // --- Generation.
 
-func generateOpenAPI(routes []docRoute, opts OpenAPIOptions) ([]byte, error) {
+func generateOpenAPI(routes []docRoute, opts OpenAPIOptions, validationStatus int) ([]byte, error) {
 	doc := &oaDoc{
 		OpenAPI: "3.1.0",
 		Info:    oaInfo{Title: or(opts.Title, "API"), Version: or(opts.Version, "0.0.0"), Description: opts.Description},
@@ -393,7 +393,7 @@ func generateOpenAPI(routes []docRoute, opts OpenAPIOptions) ([]byte, error) {
 	}
 	doc.Components.SecuritySchemes = opts.SecuritySchemes
 
-	g := &schemaGen{comps: map[string]*Schema{}, names: map[reflect.Type]string{}}
+	g := &schemaGen{comps: map[string]*Schema{}, names: map[reflect.Type]string{}, validationStatus: validationStatus}
 	opIDs := map[string]int{}
 	var tags []string
 	for _, rt := range routes {
@@ -529,6 +529,9 @@ func (g *schemaGen) operation(rt docRoute) (*oaOperation, error) {
 	op.Responses[status] = g.response(rt.status, rt.out, rt.raw)
 	if hasInput {
 		op.Responses["400"] = g.errorResponse(http.StatusBadRequest)
+		if s := g.validationStatus; s != 0 && s != http.StatusBadRequest {
+			op.Responses[strconv.Itoa(s)] = g.errorResponse(s)
+		}
 	}
 	if rt.guarded {
 		op.Responses["403"] = g.errorResponse(http.StatusForbidden)
@@ -636,8 +639,9 @@ func controllerTag(name string) string {
 // --- Schemas.
 
 type schemaGen struct {
-	comps map[string]*Schema
-	names map[reflect.Type]string
+	comps            map[string]*Schema
+	names            map[reflect.Type]string
+	validationStatus int // documented next to 400 when it differs
 }
 
 var (
@@ -672,6 +676,9 @@ func (g *schemaGen) componentName(t reflect.Type) string {
 func (g *schemaGen) schema(t reflect.Type) *Schema {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
+	}
+	if l := optionalLayout(t); l != nil {
+		return nullable(g.schema(l.elem))
 	}
 	switch {
 	case t == timeType:
@@ -764,6 +771,18 @@ func (g *schemaGen) addFields(t reflect.Type, s *Schema) {
 		if name == "" {
 			name = f.Name
 		}
+		if l := optionalLayout(ft); l != nil {
+			// Rules describe the value; null is allowed unless required.
+			fs := withRules(g.schema(l.elem), f)
+			if !hasRule(f, "required") {
+				fs = nullable(fs)
+			}
+			s.Properties = append(s.Properties, Prop{Name: name, Schema: fs})
+			if hasRule(f, "required") {
+				s.Required = append(s.Required, name)
+			}
+			continue
+		}
 		fs := g.schema(f.Type)
 		if strings.Contains(","+opts+",", ",string,") {
 			switch ft.Kind() {
@@ -779,6 +798,11 @@ func (g *schemaGen) addFields(t reflect.Type, s *Schema) {
 			s.Required = append(s.Required, name)
 		}
 	}
+}
+
+// nullable allows null as well as what s describes.
+func nullable(s *Schema) *Schema {
+	return &Schema{OneOf: []*Schema{s, {Type: "null"}}}
 }
 
 func hasJSONName(tag string) bool {
@@ -944,6 +968,15 @@ func withRules(s *Schema, f reflect.StructField) *Schema {
 			s.Format = "uri"
 		case "uuid":
 			s.Format = "uuid"
+		case "datetime":
+			switch arg {
+			case time.DateOnly:
+				s.Format = "date"
+			case time.RFC3339, time.RFC3339Nano:
+				s.Format = "date-time"
+			case time.TimeOnly:
+				s.Format = "time"
+			}
 		case "oneof":
 			for _, v := range strings.Fields(arg) {
 				if s.Type == "integer" || s.Type == "number" {

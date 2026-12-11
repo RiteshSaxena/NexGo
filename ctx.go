@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -204,14 +206,38 @@ func (c *Ctx) Bind(v any) error {
 	if body == nil || body == http.NoBody {
 		return BadRequest("request body is required")
 	}
-	if err := c.app.codec.Decode(body, v); err != nil {
+	var err error
+	if c.app.strictBody {
+		err = json.UnmarshalRead(body, v, strictDecode)
+	} else {
+		err = c.app.codec.Decode(body, v)
+	}
+	if err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
 			return NewHTTPError(http.StatusRequestEntityTooLarge, "")
 		}
+		if c.app.strictBody && errors.Is(err, json.ErrUnknownName) {
+			return unknownField(err, c.app.validationStatus)
+		}
 		return BadRequest("invalid JSON body").WithCause(err)
 	}
 	return nil
+}
+
+var strictDecode = json.RejectUnknownMembers(true)
+
+// unknownField turns encoding/json's unknown-name error into a
+// ValidationError naming the key as a dotted path ("items.0.colour").
+func unknownField(err error, status int) error {
+	field := "body"
+	var se *json.SemanticError
+	if errors.As(err, &se) && se.JSONPointer != "" {
+		field = strings.Join(slices.Collect(se.JSONPointer.Tokens()), ".")
+	}
+	return &ValidationError{Status: status, Errors: []FieldError{{
+		Field: field, Rule: "unknown", Message: field + " is not an allowed field",
+	}}}
 }
 
 var bufPool = sync.Pool{New: func() any { return new(bytes.Buffer) }}

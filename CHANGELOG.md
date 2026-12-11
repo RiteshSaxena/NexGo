@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Added
+
+- `ValidationError` and `FieldError`: validation failures carry the field
+  path, rule, parameter and message of each failure. An exception filter
+  can find them with `errors.As` and send any format. The default response
+  body is unchanged, and `errors.As` still finds an `*HTTPError`.
+- `WithValidationStatus(code)` sets the status of validation failures (such
+  as 422). It also applies to plain errors from `Validate()` methods, which
+  now become a `ValidationError` with Rule `validate`.
+- `Optional[T]` for JSON body fields tells a key that was left out from one
+  sent as `null`, for partial updates. Validation rules apply to the value
+  when one was sent, nested structs are validated, and OpenAPI documents it
+  as nullable.
+- `WithStrictBody()` rejects body keys that match no field, as a
+  `ValidationError` naming the key (rule `unknown`).
+- A `message` tag replaces the messages of a field's rules, in input
+  structs and config.
+- `New(opts...)` creates an app without modules or dependency injection.
+  Routes can be added on the app itself (`app.Get`, `app.Post`, ...,
+  `app.Handle`, `app.Group`), with `New` or `Create`, and `app.Register`
+  mounts controllers built by hand, with their lifecycle hooks.
+  `ModuleOptions.Controllers` also accepts controller values.
+- A `datetime=layout` validation rule for strings, documented in OpenAPI as
+  `date`, `date-time` or `time` for the standard layouts.
+
 ## v0.2.0 (2026-12-05)
 
 ### Breaking changes

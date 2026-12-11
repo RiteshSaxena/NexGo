@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 	"unsafe"
 )
@@ -33,13 +34,23 @@ type rule struct {
 	msg   string
 }
 
+// fieldRule is a rule as written on a field, keeping its name and argument
+// for FieldError.
+type fieldRule struct {
+	rule
+	key, param string
+	custom     bool // msg comes from the field's `message` tag, used as is
+}
+
 type fieldRules struct {
 	name        string
 	offset      uintptr
 	omitempty   bool
 	isZero      check
-	rules       []rule
+	rules       []fieldRule
 	nested      *structValidator
+	nestedOff   uintptr // offset of the nested value within the field (Optional's Value)
+	gate        check   // when set, nested values are only checked if it passes
 	nestedPtr   bool
 	nestedSl    bool    // validating []struct or []*struct
 	nestedSlPtr bool    // elements are pointers
@@ -114,40 +125,52 @@ func (sv *structValidator) walk(t reflect.Type, base uintptr, seen map[reflect.T
 		if broken != "" && !(fr.omitempty && fr.isZero(def)) {
 			return fmt.Errorf("nexgo: %s.%s: %w", t, f.Name, defaultBreaksRule(f.Tag.Get("default"), broken))
 		}
-		// Recurse into nested DTOs.
+		if msg, ok := f.Tag.Lookup("message"); ok {
+			if len(fr.rules) == 0 {
+				return fmt.Errorf("nexgo: %s.%s has a message tag but no validate rules for it to replace", t, f.Name)
+			}
+			for i := range fr.rules {
+				fr.rules[i].msg, fr.rules[i].custom = msg, true
+			}
+		}
+		// Recurse into nested DTOs, including the Value of an Optional.
 		ft := f.Type
-		switch {
-		case ft.Kind() == reflect.Struct && !isOpaqueStruct(ft):
-			n, err := compileStruct(ft, seen)
-			if err != nil {
-				return err
-			}
-			fr.nested = n
-		case ft.Kind() == reflect.Pointer && ft.Elem().Kind() == reflect.Struct && !isOpaqueStruct(ft.Elem()):
-			n, err := compileStruct(ft.Elem(), seen)
-			if err != nil {
-				return err
-			}
-			fr.nested, fr.nestedPtr = n, true
-		case ft.Kind() == reflect.Slice && ft.Elem().Kind() == reflect.Struct && !isOpaqueStruct(ft.Elem()):
-			n, err := compileStruct(ft.Elem(), seen)
-			if err != nil {
-				return err
-			}
-			fr.nested, fr.nestedSl, fr.elemSize = n, true, ft.Elem().Size()
-		case ft.Kind() == reflect.Slice && ft.Elem().Kind() == reflect.Pointer &&
-			ft.Elem().Elem().Kind() == reflect.Struct && !isOpaqueStruct(ft.Elem().Elem()):
-			n, err := compileStruct(ft.Elem().Elem(), seen)
-			if err != nil {
-				return err
-			}
-			fr.nested, fr.nestedSl, fr.nestedSlPtr, fr.elemSize = n, true, true, ft.Elem().Size()
+		if l := optionalLayout(ft); l != nil {
+			ft, fr.nestedOff, fr.gate = l.elem, l.value, l.hasValue
+		}
+		if err := fr.setNested(ft, seen); err != nil {
+			return err
 		}
 		if len(fr.rules) > 0 || fr.nested != nil {
 			sv.fields = append(sv.fields, fr)
 		}
 	}
 	return nil
+}
+
+// setNested compiles the validator for a struct, *struct, []struct or
+// []*struct field type, if it is one.
+func (fr *fieldRules) setNested(ft reflect.Type, seen map[reflect.Type]*structValidator) error {
+	var target reflect.Type
+	switch {
+	case ft.Kind() == reflect.Struct:
+		target = ft
+	case ft.Kind() == reflect.Pointer && ft.Elem().Kind() == reflect.Struct:
+		target, fr.nestedPtr = ft.Elem(), true
+	case ft.Kind() == reflect.Slice && ft.Elem().Kind() == reflect.Struct:
+		target, fr.nestedSl, fr.elemSize = ft.Elem(), true, ft.Elem().Size()
+	case ft.Kind() == reflect.Slice && ft.Elem().Kind() == reflect.Pointer && ft.Elem().Elem().Kind() == reflect.Struct:
+		target, fr.nestedSl, fr.nestedSlPtr, fr.elemSize = ft.Elem().Elem(), true, true, ft.Elem().Size()
+	default:
+		return nil
+	}
+	if isOpaqueStruct(target) || optionalLayout(target) != nil {
+		fr.nestedPtr, fr.nestedSl, fr.nestedSlPtr = false, false, false
+		return nil
+	}
+	n, err := compileStruct(target, seen)
+	fr.nested = n
+	return err
 }
 
 // defaultValue converts a default tag at startup so it can be checked against
@@ -192,11 +215,11 @@ func fieldName(f reflect.StructField) string {
 	return f.Name
 }
 
-// validate checks the struct at p and appends a message for every failed
+// validate checks the struct at p and appends a FieldError for every failed
 // rule to errs. Valid input is checked without building any strings, so it
 // allocates nothing; field paths ("items.3.qty") are built in a second pass
 // only when something failed.
-func (sv *structValidator) validate(p unsafe.Pointer, errs []string) []string {
+func (sv *structValidator) validate(p unsafe.Pointer, errs []FieldError) []FieldError {
 	if _, ok := sv.walkRules(p, "", nil, false); ok {
 		return errs
 	}
@@ -205,8 +228,8 @@ func (sv *structValidator) validate(p unsafe.Pointer, errs []string) []string {
 }
 
 // walkRules runs every rule. With collect false it stops at the first failure
-// and builds nothing; with collect true it appends a message per failure.
-func (sv *structValidator) walkRules(p unsafe.Pointer, prefix string, errs []string, collect bool) ([]string, bool) {
+// and builds nothing; with collect true it appends a FieldError per failure.
+func (sv *structValidator) walkRules(p unsafe.Pointer, prefix string, errs []FieldError, collect bool) ([]FieldError, bool) {
 	ok := true
 	for i := range sv.fields {
 		f := &sv.fields[i]
@@ -217,13 +240,18 @@ func (sv *structValidator) walkRules(p unsafe.Pointer, prefix string, errs []str
 					if !collect {
 						return errs, false
 					}
-					errs, ok = append(errs, prefix+r.msg), false
+					msg := r.msg
+					if !r.custom {
+						msg = prefix + msg
+					}
+					errs, ok = append(errs, FieldError{Field: prefix + f.name, Rule: r.key, Param: r.param, Message: msg}), false
 				}
 			}
 		}
-		if f.nested == nil {
+		if f.nested == nil || (f.gate != nil && !f.gate(fp)) {
 			continue
 		}
+		fp = unsafe.Add(fp, f.nestedOff)
 		var sub string
 		if collect {
 			sub = prefix + f.name + "."
@@ -265,6 +293,9 @@ func (sv *structValidator) walkRules(p unsafe.Pointer, prefix string, errs []str
 }
 
 func zeroCheck(t reflect.Type) check {
+	if l := optionalLayout(t); l != nil {
+		return func(p unsafe.Pointer) bool { return !l.hasValue(p) } // absent or null
+	}
 	switch t.Kind() {
 	case reflect.String:
 		return func(p unsafe.Pointer) bool { return *(*string)(p) == "" }
@@ -322,12 +353,32 @@ func lenReader(t reflect.Type) func(unsafe.Pointer) int {
 	return nil
 }
 
-func buildRule(name string, t reflect.Type, spec string) (rule, error) {
+func buildRule(name string, t reflect.Type, spec string) (fieldRule, error) {
 	key, arg, _ := strings.Cut(spec, "=")
+	r, err := buildCheck(name, t, spec)
+	return fieldRule{rule: r, key: key, param: arg}, err
+}
+
+func buildCheck(name string, t reflect.Type, spec string) (rule, error) {
+	key, arg, _ := strings.Cut(spec, "=")
+	if l := optionalLayout(t); l != nil {
+		// Present with a value: the rule applies to Value. Absent or null
+		// passes, except for required.
+		if key == "required" {
+			return rule{l.hasValue, name + " should not be empty"}, nil
+		}
+		inner, err := buildCheck(name, l.elem, spec)
+		if err != nil {
+			return rule{}, err
+		}
+		check, off := inner.check, l.value
+		inner.check = func(p unsafe.Pointer) bool { return !l.hasValue(p) || check(unsafe.Add(p, off)) }
+		return inner, nil
+	}
 	if t.Kind() == reflect.Pointer && key != "required" {
 		// Optional value: the rule applies to what the pointer points to, and
 		// nil passes (use required to reject nil).
-		inner, err := buildRule(name, t.Elem(), spec)
+		inner, err := buildCheck(name, t.Elem(), spec)
 		if err != nil {
 			return rule{}, err
 		}
@@ -400,6 +451,18 @@ func buildRule(name string, t reflect.Type, spec string) (rule, error) {
 			fn, msg = isUUID, name+" must be a UUID"
 		}
 		return rule{func(p unsafe.Pointer) bool { return fn(*(*string)(p)) }, msg}, nil
+
+	case "datetime":
+		if !isStr {
+			return rule{}, fmt.Errorf("rule %q requires a string field", key)
+		}
+		if arg == "" {
+			return rule{}, fmt.Errorf("rule datetime needs a time layout, such as datetime=2006-01-02")
+		}
+		return rule{func(p unsafe.Pointer) bool {
+			_, err := time.Parse(arg, *(*string)(p))
+			return err == nil
+		}, fmt.Sprintf("%s must be a date/time in the format %s", name, arg)}, nil
 
 	case "oneof":
 		opts := strings.Fields(arg)

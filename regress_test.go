@@ -814,7 +814,7 @@ func TestNestedValidationDoesNotAllocate(t *testing.T) {
 	}
 	// Failures still name the full path.
 	o.Items[1].Qty, o.Refs[0].ID, o.Contact.Email = 0, "", "bad"
-	got := strings.Join(sv.validate(unsafe.Pointer(&o), nil), "; ")
+	got := strings.Join((&ValidationError{Errors: sv.validate(unsafe.Pointer(&o), nil)}).Messages(), "; ")
 	want := "contact.email must be an email; items.1.qty must not be less than 1; refs.0.id should not be empty"
 	if got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)

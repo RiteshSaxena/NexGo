@@ -3,6 +3,7 @@ package nexgo
 import (
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 // HTTPError is an error with an HTTP status. Return one from a handler, guard,
@@ -56,4 +57,80 @@ type errorBody struct {
 	StatusCode int    `json:"statusCode"`
 	Message    any    `json:"message"`
 	Error      string `json:"error"`
+}
+
+// FieldError is one failed check on one input field.
+type FieldError struct {
+	// Field is the path to the field, using its json, param, query or
+	// header name: "email", "items.2.qty".
+	Field string `json:"field"`
+	// Rule is the validate rule that failed ("required", "min", "email",
+	// "datetime"), "unknown" for a body key that matches no field (see
+	// WithStrictBody), or whatever a Validate method sets.
+	Rule string `json:"rule"`
+	// Param is the rule's argument: "5" for min=5, "" for required.
+	Param string `json:"param,omitzero"`
+	// Message is the human-readable text: the field's `message` tag if it
+	// has one, otherwise a default such as "email must be an email".
+	Message string `json:"message"`
+}
+
+// ValidationError reports input that failed validation, with one FieldError
+// per failure. NexGo returns it for failed `validate` rules and, with
+// WithStrictBody, for unknown body keys. Return one from a DTO's Validate
+// method (or anywhere else) for checks of your own:
+//
+//	return nexgo.NewValidationError(nexgo.FieldError{Field: "to", Rule: "after", Message: "to must be after from"})
+//
+// By default it is sent like any HTTPError:
+//
+//	{"statusCode":400,"message":["email must be an email"],"error":"Bad Request"}
+//
+// errors.As finds it as either a *ValidationError or an *HTTPError, so an
+// exception filter can send its own format:
+//
+//	var ve *nexgo.ValidationError
+//	if errors.As(err, &ve) {
+//		return c.JSON(ve.Status, MyErrors{Errors: ve.Errors})
+//	}
+type ValidationError struct {
+	// Status is the response status. Zero means the app's validation status
+	// (400, or what WithValidationStatus sets); NexGo fills it in before
+	// exception filters run.
+	Status int
+	Errors []FieldError
+}
+
+// NewValidationError returns a ValidationError with the app's validation
+// status.
+func NewValidationError(errs ...FieldError) *ValidationError {
+	return &ValidationError{Errors: errs}
+}
+
+func (e *ValidationError) Error() string {
+	return "validation failed: " + strings.Join(e.Messages(), "; ")
+}
+
+// Messages returns the message of every FieldError, in order.
+func (e *ValidationError) Messages() []string {
+	msgs := make([]string, len(e.Errors))
+	for i, f := range e.Errors {
+		msgs[i] = f.Message
+	}
+	return msgs
+}
+
+// As lets errors.As treat a ValidationError as an *HTTPError whose Message
+// is the list of messages, so code written for HTTPError keeps working.
+func (e *ValidationError) As(target any) bool {
+	t, ok := target.(**HTTPError)
+	if !ok {
+		return false
+	}
+	status := e.Status
+	if status == 0 {
+		status = http.StatusBadRequest
+	}
+	*t = &HTTPError{Status: status, Message: e.Messages(), cause: e}
+	return true
 }

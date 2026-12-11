@@ -13,8 +13,9 @@ type Endpoint interface {
 }
 
 type buildCtx struct {
-	pipes    []Pipe
-	validate bool
+	pipes            []Pipe
+	validate         bool
+	validationStatus int
 }
 
 // Handle wraps a typed handler that receives a bound, validated input
@@ -61,7 +62,7 @@ func (e typedEndpoint[Req, Res]) build(b *buildCtx) (CallHandler, error) {
 		}
 	}
 	selfValidates := reflect.PointerTo(t).Implements(reflect.TypeFor[Validatable]())
-	pipes, fn := b.pipes, e.fn
+	pipes, fn, status := b.pipes, e.fn, b.validationStatus
 	return func(c *Ctx) (any, error) {
 		var in Req
 		p := unsafe.Pointer(&in)
@@ -70,12 +71,12 @@ func (e typedEndpoint[Req, Res]) build(b *buildCtx) (CallHandler, error) {
 		}
 		if sv != nil {
 			if errs := sv.validate(p, nil); len(errs) > 0 {
-				return nil, NewHTTPError(http.StatusBadRequest, errs)
+				return nil, &ValidationError{Status: status, Errors: errs}
 			}
 		}
 		if selfValidates {
 			if err := any(&in).(Validatable).Validate(); err != nil {
-				return nil, asBadRequest(err)
+				return nil, asValidationError(err, status)
 			}
 		}
 		for _, pp := range pipes {
@@ -106,11 +107,15 @@ func (e respondEndpoint[Res]) build(*buildCtx) (CallHandler, error) {
 	}, nil
 }
 
-func asBadRequest(err error) error {
-	if _, ok := err.(*HTTPError); ok {
+// asValidationError turns a plain error from a Validate method into a
+// ValidationError (Rule "validate", no field), so it gets the app's
+// validation status. HTTPErrors and ValidationErrors pass through.
+func asValidationError(err error, status int) error {
+	switch err.(type) {
+	case *HTTPError, *ValidationError:
 		return err
 	}
-	return NewHTTPError(http.StatusBadRequest, []string{err.Error()})
+	return &ValidationError{Status: status, Errors: []FieldError{{Rule: "validate", Message: err.Error()}}}
 }
 
 // noResult marks handlers that write their own response.

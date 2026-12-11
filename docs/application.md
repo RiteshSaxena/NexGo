@@ -1,6 +1,8 @@
 # The application
 
-`nexgo.Create` turns a root module into a running application.
+`nexgo.Create` turns a root module into a running application. To use
+NexGo without modules and dependency injection, see
+[Without modules](#without-modules).
 
 ```go
 func main() {
@@ -21,6 +23,39 @@ func main() {
 	}
 }
 ```
+
+## Without modules
+
+Modules and dependency injection are optional. `nexgo.New` returns an app
+with none, where you add routes directly and register controllers you have
+built yourself:
+
+```go
+func main() {
+	db := OpenDB()
+	auth := NewAuthGuard(NewTokenService())
+
+	app := nexgo.New(nexgo.WithValidationStatus(http.StatusUnprocessableEntity))
+	app.Use(nexgo.RequestLogger())
+	app.Get("/health", func(c *nexgo.Ctx) error { return c.Text(200, "ok") })
+	app.Group("/admin", func(g *nexgo.Router) {
+		g.UseGuards(auth)
+		g.Get("/stats", nexgo.Respond(stats))
+	})
+	app.Register(NewOrdersController(db)) // any type with Routes(*nexgo.Router)
+
+	log.Fatal(app.Listen(":3000"))
+}
+```
+
+- **Routes on the app:** `Get`, `Post`, `Put`, `Patch`, `Delete`, `Head`, `Options`, `All`, `Handle` and `Group` work like the `Router` methods inside a controller, and with `Create` as well. Like the other setup methods, they panic after `Init`.
+- **`Register`** mounts controller values. Their lifecycle hooks (`OnModuleInit`, `OnApplicationShutdown` and the rest) run as for injected controllers. `ModuleOptions.Controllers` also accepts controller values next to constructors.
+- **Enhancers** are passed as values. A constructor with parameters fails at `Init`, since there are no providers to inject.
+- **Everything else is the same:** typed handlers, validation, guards, interceptors, pipes, filters, OpenAPI, `nexgotest`.
+- **Errors:** `New` panics if its options are inconsistent, where `Create` would return the error.
+
+You can start with `New` and move to modules as the app grows: the
+controllers, handlers and enhancers don't change.
 
 ## Startup phases
 
@@ -43,6 +78,8 @@ panics, so a misplaced call fails loudly instead of being ignored.
 | `nexgo.WithJSONCodec(codec)` | `encoding/json/v2` | JSON encoder and decoder for bodies and responses. |
 | `nexgo.WithMaxBodySize(n)` | 4 MiB | Maximum request body size for every route, whether the body is bound or read directly from `c.Request.Body`. `0` or less disables the limit. Override per route with `nexgo.BodyLimit(n)`. |
 | `nexgo.WithoutValidation()` | validation on | Disables `validate` tags. |
+| `nexgo.WithValidationStatus(code)` | 400 | Status of validation failures, such as `422` (see [Validation errors](validation.md#the-status-code)). |
+| `nexgo.WithStrictBody()` | off | Rejects JSON body keys that match no field, as a validation error. Needs the built-in codec. |
 | `nexgo.WithShutdownTimeout(d)` | 10s | How long graceful shutdown may take. |
 | `nexgo.WithServer(func(*http.Server))` | | Adjust the server `Listen` creates (timeouts, limits). |
 | `nexgo.WithQuietRoutes()` | routes logged | Skips the "Mapped route" log lines. |
