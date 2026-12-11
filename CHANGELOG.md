@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.3.0 (2026-12-11)
+
 ### Breaking changes
 
 - The framework is renamed from NexGo to Xenon. The module path is now
@@ -9,7 +11,8 @@
   the package `xenon`, and the test helpers `xenontest` (was `nexgotest`).
   Error messages start with `xenon:`. The API is otherwise unchanged:
   replace the imports and the `nexgo.`/`nexgotest.` qualifiers, then run
-  `go mod tidy`. The old module path gets no further releases.
+  `go mod tidy`. The old module path's final release, v0.2.1, only marks
+  it deprecated, so `go get` and `go list -m -u` point to the new one.
 
 ### Added
 
